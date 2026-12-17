@@ -1,0 +1,49 @@
+# UEFA CL 06-07: functions without .pdata entries that the analysis did not register (first codegen,
+# 13 Dec 2026: 7 UnresolvedCall). Sizes from disassembly of the EU v2 image: each entry runs to its blr / bctr /
+# tail branch, past every forward branch, and never into the next .pdata function. Each one is reached by a tail
+# branch (b) from another function or through a data pointer (vtables). The other functions of the same gaps are
+# listed too, so they do not fail later (Euro 2008 did the same).
+
+[functions]
+# Gap 0x82236758..0x822369B0 (after sub_82236698): five vtable thunks of one shape (lis/lwz chain, counter at +0x30,
+# bctr through the object's vtable), one cleanup function ending in bctr, one bare blr.
+# Failed: 0x82236898 (b from 0x8224C170), 0x822367A8 (b from 0x8224C130).
+0x82236758 = { size = 0x50 }
+0x822367A8 = { size = 0x4C }
+0x822367F8 = { size = 0x50 }
+0x82236848 = { size = 0x50 }
+0x82236898 = { size = 0x4C }
+0x822368E8 = { size = 0xC0 }
+0x822369A8 = { size = 0x4 }
+# Leaf: flag latch at r3+0x64039 (compares +0x64014 / +0x6401C / +0x64020), ends with blr at 0x82227CF4.
+# Failed: b from 0x822505FC.
+0x82227C58 = { size = 0xA0 }
+# Thunks after sub_82633FE0: "lwz r3,0(r3); b 0x82633A08" (failed: b from 0x82531530), then two more of the
+# same kind ("lwz/addi; b" and "lwz; b") before the next .pdata function 0x82634138.
+0x82634118 = { size = 0x8 }
+0x82634120 = { size = 0xC }
+0x82634130 = { size = 0x8 }
+# 14 this-adjust thunks "addi r3,r3,-4; b <target>" after sub_8293D420, then "b 0x8293D1D0" (failed: b from
+# 0x8293E4FC).
+0x8293D4F8 = { size = 0x8 }
+0x8293D500 = { size = 0x8 }
+0x8293D508 = { size = 0x8 }
+0x8293D510 = { size = 0x8 }
+0x8293D518 = { size = 0x8 }
+0x8293D520 = { size = 0x8 }
+0x8293D528 = { size = 0x8 }
+0x8293D530 = { size = 0x8 }
+0x8293D538 = { size = 0x8 }
+0x8293D540 = { size = 0x8 }
+0x8293D548 = { size = 0x8 }
+0x8293D550 = { size = 0x8 }
+0x8293D558 = { size = 0x8 }
+0x8293D560 = { size = 0x8 }
+0x8293D568 = { size = 0x4 }
+# After sub_82932570: this-adjust thunk "addi r3,r3,-4; b 0x829328F8", then a leaf counter increment (+4 of
+# r3+4, blr). Failed: 0x829325F0 (b from 0x8293F7BC).
+0x829325E8 = { size = 0x8 }
+0x829325F0 = { size = 0x14 }
+# After sub_8293F378: two this-adjust thunks "addi r3,r3,4; b ...". Failed: 0x8293F3E8 (b from 0x8293F804).
+0x8293F3E0 = { size = 0x8 }
+0x8293F3E8 = { size = 0x8 }

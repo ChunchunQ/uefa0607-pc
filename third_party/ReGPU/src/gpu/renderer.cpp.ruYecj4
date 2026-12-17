@@ -1,0 +1,40 @@
+--- renderer.cpp.bak_lines	2026-12-14 02:40:37.359161400 +0000
++++ renderer.cpp.with_lines	2026-12-14 03:08:24.439027600 +0000
+@@ -15347,7 +15386,18 @@
+     const std::vector<uint32_t>& list = indexEntry ? indexEntry->list : noList;
+     if (directIndex ? directVertices == 0 : (!indexEntry || list.empty()))
+     {
+-        TraceSkip("primitive", initiator);
++        // (The reason names the Xenos primitive type and index source: "primitive 2/0".)
++        static const char* const kPrimNames[64] = {};
++        thread_local char primWhy[64][4][24];
++        const char* why = "primitive";
++        if (prim < 64 && indexSource < 4)
++        {
++            if (!primWhy[prim][indexSource][0])
++                snprintf(primWhy[prim][indexSource], 24, "primitive %u/%u", prim, indexSource);
++            why = primWhy[prim][indexSource];
++        }
++        (void)kPrimNames;
++        TraceSkip(why, initiator);
+         g_r.skippedThisFrame++;
+         return;
+     }
+@@ -16361,8 +16411,15 @@
+         tb[2] = tb[3] = 1.0f;
+         if (onGpu && resolvedPtr && !cube && resolvedPtr->width && resolvedPtr->height && resolvedPtr->resource)
+         {
+-            tb[2] = std::min(1.0f, float(fetch.Width()) / float(resolvedPtr->width));
+-            tb[3] = std::min(1.0f, float(fetch.Height()) / float(resolvedPtr->height));
++            // [nobk-widefetch] A fetch can also declare an image wider or taller than the resolved image it lands in:
++            // UCL 06-07 resolves its crowd (1024x768, pitch 2048) into an image first made 1280 wide and samples it as
++            // 2048x2048 k_4_4_4_4. Clamped to 1, 0..1 spanned the 1280 host columns, so every crowd cell was read
++            // 0.625x too far left (black seats). The texels past the image are outside it either way.
++            // REGPU_NARROW_DECLARED_ONLY=1 (live): clamped to 1 as before.
++            static LiveSwitch narrowOnly("REGPU_NARROW_DECLARED_ONLY");
++            const float limit = narrowOnly ? 1.0f : 16.0f;
++            tb[2] = std::min(limit, float(fetch.Width()) / float(resolvedPtr->width));
++            tb[3] = std::min(limit, float(fetch.Height()) / float(resolvedPtr->height));
+         }
+         ti[1] = fetch.Width();
+         ti[2] = fetch.Height();

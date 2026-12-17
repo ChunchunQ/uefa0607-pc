@@ -1,0 +1,13 @@
+# UEFA Champions League 2006-2007 (Xbox 360, EU disc v2, Title ID 45410811) -> PC, ReXGlue static recompilation.
+# Same format as Euro 2008's / MK9's manifest (shared SDK). Codegen: codegen.bat (rexglue.exe from .\sdk).
+# Register options (ctr_as_local, ...) stay OFF until the first offline boot is stable (docs: DEBUG_KIT.md 8).
+
+[project]
+name = "uefa0607"
+sdk_version = "0.10.0"
+game_root = "assets"
+
+[entrypoint]
+file_path = "assets/default.xex"
+out_directory_path = "generated/default"
+includes = ["config/functions.toml", "config/rexcrt.toml", "config/pointer_funcs.toml", "config/uefa0607_overrides.toml"]

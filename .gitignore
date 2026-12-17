@@ -1,0 +1,16 @@
+# Never in git: the game's files and anything made from them, builds, the SDK checkout and install, logs
+assets/
+Game/
+generated/
+out/
+sdk/
+userdata/
+third_party/rexglue-sdk/
+third_party/dxc/
+third_party/dlss/
+third_party/FidelityFX/
+*.xex
+*.iso
+*.log
+*.pdb
+uefa0607.toml

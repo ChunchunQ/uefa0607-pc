@@ -1,0 +1,3 @@
+# Statically linked XAPI / CRT functions replaced by the SDK's host versions (src/kernel/crt).
+# Fill only from disassembly (pattern + behaviour), like Euro 2008 / MK9.
+[rexcrt]

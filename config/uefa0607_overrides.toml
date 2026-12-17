@@ -1,0 +1,318 @@
+# Codegen overrides for UEFA Champions League 2006-2007 (EU v2 default.xex "fifazf.pe", image 0x82000000-0x82ED0000,
+# entry 0x823A4BD8). Add entries only with the reason in a comment (docs/projects/UCL0607.md in nobk-online2).
+
+[functions]
+
+# [memstat] (13 Dec 2026) the first match crashed while loading: "PhysicalHeap::Alloc unable to alloc physical memory
+# in parent heap" with 490 MB of guest physical memory taken. The game sizes its last heap from GlobalMemoryStatus
+# (sub_823A4518 -> MmQueryStatistics) as free memory minus a margin; the SDK reports 512 MB minus used pages, a real
+# console about 32 MB less. Hook right after the MmQueryStatistics call (li r10,32): src/uefa0607_hooks.cpp takes
+# --uefa0607_os_reserve_mb (default 32) off title.available_pages at r1+80+12.
+[[midasm_hook]]
+name = "UclMemoryStatusHook"
+address = 0x823A453C
+registers = ["r1"]
+
+# Diagnostics (13 Dec): XPhysicalAlloc wrapper sub_823A6080, after "mflr r12": the caller of each physical allocation
+# (a match load allocated 0x30000 blocks until memory ran out). --uefa0607_trace_physalloc.
+[[midasm_hook]]
+name = "UclPhysAllocTraceHook"
+address = 0x823A6084
+registers = ["r3", "r6", "r12"]
+
+# Diagnostics (13 Dec): the game's XMemAlloc sub_821A7D00 (466 callers; it calls XMemAllocDefault sub_823A4598) after
+# its prologue: who asks for the 0x30000 physical D3D blocks (attr 0xBC800000) that grew until memory ran out.
+[[midasm_hook]]
+name = "UclXMemAllocTraceHook"
+address = 0x821A7D08
+registers = ["r3", "r4", "r12"]
+
+# Diagnostics (13 Dec): D3D texture creation sub_822EDF50 after its prologue: which code creates the textures whose
+# 0x30000 blocks fill the memory while a match loads.
+[[midasm_hook]]
+name = "UclCreateTextureTraceHook"
+address = 0x822EDF58
+registers = ["r3", "r4", "r5", "r6", "r7", "r8", "r12"]
+
+# Diagnostics (13 Dec): the four texture loader entries (all reach sub_828EF8D0 -> texture creation), after mflr r12.
+[[midasm_hook]]
+name = "UclTexLoad0Hook"
+address = 0x828F0104
+registers = ["r4", "r12"]
+
+[[midasm_hook]]
+name = "UclTexLoad1Hook"
+address = 0x828F018C
+registers = ["r4", "r12"]
+
+[[midasm_hook]]
+name = "UclTexLoad2Hook"
+address = 0x828F01EC
+registers = ["r4", "r12"]
+
+[[midasm_hook]]
+name = "UclTexLoad3Hook"
+address = 0x828F0264
+registers = ["r4", "r12"]
+
+# Diagnostics (13 Dec): results inside the texture loader sub_828EF8D0 (DDSRaster::CreateTexture keeps retrying).
+[[midasm_hook]]
+name = "UclTexSurfResultHook"
+address = 0x828EFE10
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "UclTexSurfResult2Hook"
+address = 0x828EFF7C
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "UclTexMipResultHook"
+address = 0x828F0004
+registers = ["r3"]
+
+# Diagnostics (13 Dec): D3D Release after the decrement, and the game's raster release sub_82289958.
+[[midasm_hook]]
+name = "UclD3DReleaseHook"
+address = 0x822EEA94
+registers = ["r10", "r31"]
+
+[[midasm_hook]]
+name = "UclRasterReleaseHook"
+address = 0x82289968
+registers = ["r31"]
+
+# Diagnostics (13 Dec): D3D resource destroy sub_822EE4C0 (which resources free their memory) and the game's XMemFree.
+[[midasm_hook]]
+name = "UclD3DDestroyHook"
+address = 0x822EE4D8
+registers = ["r31"]
+
+[[midasm_hook]]
+name = "UclXMemFreeHook"
+address = 0x821A7F24
+registers = ["r3", "r4"]
+
+# Diagnostics (13 Dec): DDSRaster create / destroy event handlers (same raster object again, or new objects?).
+[[midasm_hook]]
+name = "UclRasterCreateHook"
+address = 0x825639F8
+registers = ["r31", "r12", "r1"]
+
+[[midasm_hook]]
+name = "UclRasterDestroyHook"
+address = 0x82563BB0
+registers = ["r31", "r12"]
+
+# Diagnostics (13 Dec): AssetManager::FileLoadRequest sub_823EA090 (file name and caller of every asset request).
+[[midasm_hook]]
+name = "UclFileLoadRequestHook"
+address = 0x823EA0B0
+registers = ["r27", "r12"]
+
+# [texshare] (13 Dec) DDS textures shared by content: the match load creates the charactercmn cube maps once per
+# character (80+) because each asset load finishes before the next request (on the console they overlapped and
+# shared one cached file): memory ran out on the loading screen. Before each of the three loader calls in
+# DDSRaster::CreateTexture (sub_825639E8): reuse a texture made from the same bytes (jump to the store at 0x82563B08);
+# after a real load remember it. --uefa0607_share_dds_textures.
+[[midasm_hook]]
+name = "UclTexSharePreHook"
+address = 0x82563A84
+registers = ["r3", "r4", "r5", "r6"]
+jump_address_on_true = 0x82563B08
+
+[[midasm_hook]]
+name = "UclTexSharePreHook"
+address = 0x82563AC4
+registers = ["r3", "r4", "r5", "r6"]
+jump_address_on_true = 0x82563B08
+
+[[midasm_hook]]
+name = "UclTexSharePreHook"
+address = 0x82563B04
+registers = ["r3", "r4", "r5", "r6"]
+jump_address_on_true = 0x82563B08
+
+[[midasm_hook]]
+name = "UclTexSharePostHook"
+address = 0x82563B08
+registers = ["r3", "r29"]
+
+# [cut60] Cutscenes, replays, walk-out: sub_821A64C0 asks SetPresentInterval (sub_826395B0) for 2 (every second
+# vblank = 30 fps) while the presentation object says so (r30 = 2 at 0x821A6544). Here r30 is kept at 1, so the cache
+# at 0x82CEE454 stays 1 and the interval is never set to 2. Same as Euro 2008's EuroCutscenePresentHook.
+# --uefa0607_60fps_cutscenes (default on). (Analysis: projects/UCL0607.md Reference 7.)
+[[midasm_hook]]
+name = "UclCutscenePresentHook"
+address = 0x821A6548
+registers = ["r30"]
+
+# [assetpace] (13 Dec 21:45, A/B) AssetManager worker loop head (sub_823EA708): optional wait per pass so a burst of
+# charactercmn requests shares one loading file, as on the console. --uefa0607_asset_pace_ms (0 = off).
+[[midasm_hook]]
+name = "UclAssetWorkerPaceHook"
+address = 0x823EA738
+registers = ["r26"]
+
+# [antlog] (13 Dec 22:50, diagnostics) EA::Ant printf and the HumanIK characterize result. --uefa0607_ant_log.
+[[midasm_hook]]
+name = "UclAntPrintHook"
+address = 0x823C9438
+registers = ["r3", "r4"]
+
+[[midasm_hook]]
+name = "UclHikCharacterizeHook"
+address = 0x823C818C
+registers = ["r3"]
+
+# [hikoff] (13 Dec 22:55, A/B) skip the HumanIK solve. --uefa0607_hik_off.
+[[midasm_hook]]
+name = "UclHikSkipHook"
+address = 0x823C6C38
+registers = ["r3"]
+return_on_true = true
+
+# [runstyleoff] (13 Dec 23:30, A/B) skip HIkRunStyle's evaluation. --uefa0607_runstyle_off.
+[[midasm_hook]]
+name = "UclRunStyleSkipHook"
+address = 0x8266B950
+registers = ["r3"]
+return_on_true = true
+
+# [hikeff] (14 Dec, pose hunt) the HumanIK effector update sub_823C6C38 after "mr r31,r5" (0x823C6C58): r30 = HIK
+# node owner (+40 = HIK character state), r31 = effector request (+64 index, +68/+72/+76/+80 floats). Logs the requests
+# (--uefa0607_hik_log) and can zero their reach (--uefa0607_hik_zero_reach, A/B).
+[[midasm_hook]]
+name = "UclHikEffectorHook"
+address = 0x823C6C58
+registers = ["r30", "r31"]
+
+# [hikstance] (14 Dec, pose hunt) HumanIK characterization: the stance matrix of each node just before
+# sub_8272b6f8 (0x823C822C: r4 = HIK node id, r5 = 4x4 matrix at r1+80) and the characterize result after
+# sub_823C79D8 (0x823C8194: r3). --uefa0607_hik_log.
+[[midasm_hook]]
+name = "UclHikStanceHook"
+address = 0x823C822C
+registers = ["r4", "r5"]
+
+[[midasm_hook]]
+name = "UclHikCharResultHook"
+address = 0x823C8194
+registers = ["r3"]
+
+# [hikfk] (14 Dec, pose hunt) the FK pose handed to HumanIK each frame: sub_823C63C0 just before sub_8272bf58
+# (0x823C6418: r4 = HIK node id, r5 = 4x4 matrix, r27 = owner). --uefa0607_hik_log.
+[[midasm_hook]]
+name = "UclHikFkHook"
+address = 0x823C6418
+registers = ["r4", "r5", "r27"]
+
+# [hikout] (14 Dec, pose hunt) HumanIK's result read back into the pose: sub_823C6438 before sub_8272c4d0
+# (0x823C65DC: r4 = node, r5 = output matrix, r19 = owner) and after it (0x823C65E0). --uefa0607_hik_log.
+[[midasm_hook]]
+name = "UclHikOutPreHook"
+address = 0x823C65DC
+registers = ["r4", "r5", "r19"]
+
+[[midasm_hook]]
+name = "UclHikOutPostHook"
+address = 0x823C65E0
+registers = ["r19"]
+
+# [posedump] (14 Dec, pose hunt) end of sub_823C6438 (0x823C65FC): r29 = the skeleton's global matrices (64 bytes a
+# bone), r18 = skeleton (+4 u16 bone count, +8 -> u16 parent table). Dumps one character's pose to posedump.bin.
+[[midasm_hook]]
+name = "UclPoseDumpHook"
+address = 0x823C65FC
+registers = ["r18", "r19", "r29"]
+
+# [paldump] (14 Dec, pose hunt) the bone texture builder sub_82531048 (found by [palwatch]) at its per-object loop
+# head 0x825311F4: r11 = per-mesh-bone matrices A (64 bytes each), r3 = matrices B (64 bytes each), r8 = bones left,
+# r9 = rows done, r30 = object. skin = A x B. Dumps A and B of a few objects (--uefa0607_hik_log).
+[[midasm_hook]]
+name = "UclPalDumpHook"
+address = 0x825311F4
+registers = ["r3", "r8", "r9", "r11", "r30"]
+
+# [encdump] (14 Dec, pose hunt) entry of the pose stream encoder sub_826D37D0 (0x826D3808, after its prologue):
+# r3 = object, r4 = stream, r5 = input matrices. Dumps the input matrices once per object (--uefa0607_hik_log).
+[[midasm_hook]]
+name = "UclEncDumpHook"
+address = 0x826D3808
+registers = ["r3", "r4", "r5"]
+
+# [encq] (14 Dec, pose hunt) per bone inside the encoder: after the local matrix multiply (0x826D3D6C), after the
+# matrix->quaternion call (0x826D3F8C), at the loop end (0x826D4108); 0x826D42F0 = the other encoder path.
+[[midasm_hook]]
+name = "UclEncLocalHook"
+address = 0x826D3D6C
+registers = ["r1", "r27", "r29"]
+
+[[midasm_hook]]
+name = "UclEncQuatHook"
+address = 0x826D3F8C
+registers = ["r1", "r29"]
+
+[[midasm_hook]]
+name = "UclEncEndHook"
+address = 0x826D4108
+registers = ["r29"]
+
+[[midasm_hook]]
+name = "UclEncPath2Hook"
+address = 0x826D42F0
+registers = ["r29"]
+
+# [decq] (14 Dec, pose hunt) the decoder sub_826D4930: entry (0x826D4948), per bone after the matrix is built
+# (0x826D5314), after the bone loop (0x826D53A0).
+[[midasm_hook]]
+name = "UclDecStartHook"
+address = 0x826D4948
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "UclDecBoneHook"
+address = 0x826D5314
+registers = ["r1", "r11"]
+
+[[midasm_hook]]
+name = "UclDecEndHook"
+address = 0x826D53A0
+registers = ["r30"]
+
+# [recvtick] (14 Dec, Euro 2008's EuroCommUdpRecvTickHook, GUIDE EA_FOOTBALL_ONLINE.md 7) First two-player test: the
+# link came up, the joiner sent its first data packet and the host closed the link (DISC) and gave up after 10 s.
+# CommUDP's last-receive time (+0xEC) is taken from the receive tick DirtySock keeps in the source address' sin_zero
+# (+0x22C here), which our socket layer leaves 0. The three stores take the update's own NetTick (r27) instead.
+[[midasm_hook]]
+name = "UclCommUdpRecvTickHook"
+address = 0x82725398
+registers = ["r11", "r27"]
+
+[[midasm_hook]]
+name = "UclCommUdpRecvTickHook"
+address = 0x827253E0
+registers = ["r11", "r27"]
+
+[[midasm_hook]]
+name = "UclCommUdpRecvTickHook"
+address = 0x82725490
+registers = ["r11", "r27"]
+
+# [idlerate] (14 Dec, Euro 2008's EuroCommUdpIdleRateHook) CommUDP socket callback idle period 100 ms -> 5 ms
+# (packets reached the game in bursts, the lock-step match stuttered). After "li r5,100", before the bl.
+[[midasm_hook]]
+name = "UclCommUdpIdleRateHook"
+address = 0x82725C48
+registers = ["r5"]
+
+[[midasm_hook]]
+name = "UclCommUdpIdleRateHook"
+address = 0x82726414
+registers = ["r5"]
+
+# [netlog] (14 Dec, goal net hunt) goal net render sub_8253E178 after the netting technique's pass count (0x8253E234).
+[[midasm_hook]]
+name = "UclNetHook"
+address = 0x8253E234
+registers = ["r29", "r31"]

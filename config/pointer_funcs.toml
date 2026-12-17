@@ -1,0 +1,112 @@
+# UEFA CL 06-07: code addresses referenced from data (vtables, callbacks, the static-initializer table) or built
+# with lis/addi that the analysis did not register (no .pdata, outside every .pdata function).
+# First crash (13 Dec 2026): "Call to invalid or unregistered function at guest address 0x8257B440" (a .rdata
+# pointer). Generated with tools\py\ptrscan.py (Euro 2008's, TEXT = 0x821A0000-0x82C22DFC) against
+# generated\default607_init.cpp: candidates preceded by blr / b / bctr / padding; size = up to the
+# function's last blr / b past every forward branch, or the next known function. Left out: 55 addresses that are
+# labels inside generated functions (loc_XXXXXXXX: in the generated code; Euro's lesson), kernel import thunks and
+# jump tables (first word a code address). 102 entries.
+
+[functions]
+0x821A0318 = { size = 0x4 }  # .rdata
+0x821C69B0 = { size = 0x70 }  # .data
+0x821C8368 = { size = 0x38 }  # .data
+0x821C83A0 = { size = 0x38 }  # .data
+0x822118B8 = { size = 0x24 }  # lis/addi
+0x82220DD0 = { size = 0x8 }  # .rdata
+0x82222810 = { size = 0x8 }  # .rdata
+0x82223338 = { size = 0xC }  # .rdata
+0x82223360 = { size = 0x2C }  # .rdata
+0x82224A90 = { size = 0x1C }  # .rdata
+0x82226F20 = { size = 0x18 }  # .rdata
+0x82227A00 = { size = 0x1C }  # .rdata
+0x8222BEA8 = { size = 0x20 }  # .rdata
+0x8222BF30 = { size = 0x2C }  # .rdata
+0x8224FCB8 = { size = 0x14 }  # .rdata
+0x8224FCF0 = { size = 0x8 }  # .rdata
+0x82296C48 = { size = 0x10 }  # lis/addi
+0x82298498 = { size = 0x10 }  # lis/addi
+0x822984A8 = { size = 0x10 }  # lis/addi
+0x822984B8 = { size = 0x10 }  # lis/addi
+0x822984D8 = { size = 0x14 }  # lis/addi
+0x822D3088 = { size = 0x18 }  # .rdata
+0x82339388 = { size = 0x10 }  # .rdata
+0x823396C8 = { size = 0x28 }  # .rdata
+0x823396F0 = { size = 0x28 }  # .rdata
+0x82339718 = { size = 0x28 }  # .rdata
+0x82339740 = { size = 0x28 }  # .rdata
+0x82339B68 = { size = 0x4 }  # .rdata
+0x82339B90 = { size = 0x10 }  # lis/addi
+0x82339BA0 = { size = 0x10 }  # lis/addi
+0x82339BB0 = { size = 0x10 }  # lis/addi
+0x82339BC0 = { size = 0x10 }  # lis/addi
+0x82339BD0 = { size = 0x10 }  # lis/addi
+0x82339BE0 = { size = 0x10 }  # lis/addi
+0x82339BF0 = { size = 0x10 }  # lis/addi
+0x82339C00 = { size = 0x10 }  # lis/addi
+0x82339C10 = { size = 0x10 }  # lis/addi
+0x82339C20 = { size = 0x10 }  # lis/addi
+0x8238DE90 = { size = 0x70 }  # .rdata
+0x8242A918 = { size = 0x2C }  # .rdata
+0x8246F220 = { size = 0x2C }  # .rdata
+0x8246F268 = { size = 0x2C }  # .rdata
+0x8246F2B0 = { size = 0x2C }  # .rdata
+0x8246F2F8 = { size = 0x2C }  # .rdata
+0x824BAEA8 = { size = 0x18 }  # .rdata
+0x824CB450 = { size = 0x10 }  # .rdata
+0x824CC840 = { size = 0x14 }  # .rdata
+0x824E3430 = { size = 0x8 }  # .rdata
+0x824F4568 = { size = 0x14 }  # .rdata
+0x82571C00 = { size = 0xC }  # .data
+0x8257B440 = { size = 0x28 }  # .rdata
+0x8257ED98 = { size = 0x18 }  # .rdata
+0x8257EDB0 = { size = 0x14 }  # .rdata
+0x825D8B68 = { size = 0x14 }  # .rdata
+0x825F12C8 = { size = 0xC }  # .rdata
+0x82632720 = { size = 0x10 }  # lis/addi
+0x8263E5E0 = { size = 0x1C }  # .rdata
+0x82645530 = { size = 0x18 }  # lis/addi
+0x82645548 = { size = 0x18 }  # lis/addi
+0x8264A330 = { size = 0x18 }  # .rdata
+0x8268C728 = { size = 0x8 }  # .rdata
+0x8268C730 = { size = 0x18 }  # .rdata
+0x8268C768 = { size = 0x8 }  # .rdata
+0x8269E560 = { size = 0x8C }  # .rdata
+0x8269EAF8 = { size = 0xC }  # .rdata
+0x8269F4D0 = { size = 0x40 }  # .rdata
+0x826A17F0 = { size = 0x10 }  # .rdata
+0x826BA450 = { size = 0x10 }  # lis/addi
+0x82764B14 = { size = 0x4 }  # lis/addi
+0x82775D70 = { size = 0x50 }  # lis/addi
+0x827D90A8 = { size = 0x14 }  # lis/addi
+0x82898F40 = { size = 0x18 }  # .rdata
+0x82916798 = { size = 0x18 }  # lis/addi
+0x8293F788 = { size = 0x8 }  # .rdata
+0x8293F7A8 = { size = 0x8 }  # .rdata
+0x8293F7C8 = { size = 0x8 }  # .rdata
+0x8293F7D0 = { size = 0x8 }  # .rdata
+0x8293F7D8 = { size = 0x8 }  # .rdata
+0x8293F7F0 = { size = 0x8 }  # .rdata
+0x82961840 = { size = 0x10 }  # .rdata
+0x82969680 = { size = 0x8 }  # .rdata
+0x829696A0 = { size = 0x8 }  # .rdata
+0x82969830 = { size = 0x20 }  # .rdata
+0x82969850 = { size = 0x20 }  # .rdata
+0x82969870 = { size = 0x20 }  # .rdata
+0x82969890 = { size = 0x20 }  # .rdata
+0x829698B0 = { size = 0x20 }  # .rdata
+0x829698D0 = { size = 0x20 }  # .rdata
+0x829698F0 = { size = 0x20 }  # .rdata
+0x82969910 = { size = 0x20 }  # .rdata
+0x82969930 = { size = 0x20 }  # .rdata
+0x82969950 = { size = 0x20 }  # .rdata
+0x8296B1C8 = { size = 0x10 }  # lis/addi
+0x82A3FE90 = { size = 0x10 }  # .rdata,lis/addi
+0x82A50A30 = { size = 0x10 }  # lis/addi
+0x82ABF308 = { size = 0xC }  # .rdata
+0x82ABF378 = { size = 0xC }  # .rdata
+0x82ABF3E8 = { size = 0xC }  # .rdata
+0x82AC1C88 = { size = 0x8 }  # .rdata
+0x82BC8728 = { size = 0x8 }  # .rdata
+0x82BCE188 = { size = 0x8 }  # .rdata
+0x82BDEB50 = { size = 0x38 }  # .rdata
