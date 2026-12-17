@@ -4,9 +4,13 @@ A native Windows port of **UEFA Champions League 2006-2007** (Xbox 360, Europe, 
 statically recompiling the Xbox 360 game with [ReXGlue](https://github.com/rexglue/rexglue-sdk) and drawing it with a
 Vulkan fork of [ReGPU](third_party/ReGPU) (Xenos GPU emulation).
 
-This repository is the **offline build**: the game, its renderer plugin and the port's fixes. The NOBK Online part
-(account sign-in, online play, the pre-game window, in-game updates, the F1 settings panel) is not in it. Ready-made
-builds with online play are on [nobkonline.com/uefa0607](https://nobkonline.com/uefa0607/).
+**Just want to play?** Download the ready build from [Releases](https://github.com/ChunchunQ/uefa0607-pc/releases):
+it has everything, including **NOBK Online** – sign in from the pre-game window or the in-game **F1** panel and play
+ranked / unranked matches, custom matches, Online Career and the Ultimate Team card market on our servers
+(free account on [nobkonline.com](https://nobkonline.com/uefa0607/)).
+
+The **source code here** is the port without the NOBK Online part (account sign-in, online play, pre-game window,
+in-game updates, F1 settings panel): built from this repository, the game runs offline.
 
 **No game files are included.** You need your own Xbox 360 disc (Europe / PAL) and its files.
 
