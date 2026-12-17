@@ -46,8 +46,9 @@ uefa0607_neural = "off"          # DLSS 5 NR: off, on, full (needs nvngx_dlssnr.
 ```
 
 ## Credits and licences
+- This port: **MIT** (`LICENSE`), except the files listed below.
 - ReXGlue SDK: [rexglue/rexglue-sdk](https://github.com/rexglue/rexglue-sdk) (its licence).
 - ReGPU: MIT, `third_party/ReGPU/LICENSE`; the glue in `regpu/` builds on Glue2GPU (MIT, `regpu/LICENSE.Glue2GPU`).
-- `regpu/src/uefa0607_vp6.cpp` / `.h`: a port of FFmpeg's VP6 decoder, **LGPL 2.1 or later** (see the files' headers); those two files stay under the LGPL whatever licence the rest of the repository has.
+- `regpu/src/uefa0607_vp6.cpp` / `.h`: a port of FFmpeg's VP6 decoder, **LGPL 2.1 or later** (see the files' headers); those two files stay under the LGPL.
 - UEFA Champions League 2006-2007 is © Electronic Arts / UEFA. This project is not affiliated with them and does not
   distribute any of the game's files.
