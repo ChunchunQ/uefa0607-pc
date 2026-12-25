@@ -14,8 +14,6 @@ constexpr uint32_t AluConstants = 0x4000;
 constexpr uint32_t FetchConstants = 0x4800;
 constexpr uint32_t BoolConstants = 0x4900;
 constexpr uint32_t LoopConstants = 0x4908;
-// Draw registers the shared index expansion reads (gpu/indices.cpp).
-constexpr uint32_t VGT_INDX_OFFSET = 0x2102, VGT_MULTI_PRIM_IB_RESET_INDX = 0x2103, PA_SU_SC_MODE_CNTL = 0x2205;
 
 // The live register file, big-endian. XenonRecomp ports have no MMIO, so the guest reads and
 // writes it as plain memory at kBase. Under ReXGlue that range is MMIO (regpu::driver::Read/
@@ -64,6 +62,6 @@ enum class ShaderType
     Vertex = 0,
     Pixel = 1,
 };
-void FrameOnShaderLoad(ShaderType type, const uint32_t* microcodeBE, uint32_t dwords, uint32_t guestAddress, bool unchanged = false);
+void FrameOnShaderLoad(ShaderType type, const uint32_t* microcodeBE, uint32_t dwords, uint32_t guestAddress);
 void FrameOnDraw(uint32_t initiator, uint32_t dmaBase, uint32_t dmaSize);
 void FrameOnSwap(uint64_t frame, uint32_t frontBuffer);

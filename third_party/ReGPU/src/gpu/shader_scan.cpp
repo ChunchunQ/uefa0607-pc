@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstring>
-#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -33,29 +31,6 @@ std::mutex g_mutex;
 std::unordered_set<uint64_t> g_seen;
 std::vector<ScannedShader> g_found;
 std::atomic<uint64_t> g_totalFound{ 0 };
-
-// Candidates waiting to be confirmed (under g_mutex). The scan also finds load packets the
-// title is still writing (into the command buffer, or a shader object being filled in), and
-// those half-written shaders differ on every run: compiling them costs background work and
-// leaves cache files no draw ever reads. A candidate is reported once its bytes are unchanged
-// at least a second after the scan that found it. REGPU_SCAN_NO_CONFIRM=1 reports at once.
-struct PendingShader
-{
-    ScannedShader shader;
-    std::chrono::steady_clock::time_point found;
-};
-std::vector<PendingShader> g_pending;
-std::atomic<uint64_t> g_changed{ 0 };
-constexpr auto kConfirmAfter = std::chrono::milliseconds(1000);
-// regpu::StopInterrupts ends the scan too: the stop, and the passes counted in (ShaderScanNow).
-// Sequentially consistent on both sides, as for the interrupt dispatches: a pass either sees the stop
-// and reads nothing, or the stop sees it counted and waits for it. A pass in flight tests the stop
-// every few megabytes and leaves. g_stopCv wakes the stop when the count falls, under g_stopMutex.
-std::atomic<bool> g_stopped{ false };
-std::atomic<uint32_t> g_passes{ 0 };
-std::mutex g_stopMutex;
-std::condition_variable g_stopCv;
-constexpr uint32_t kStopTestWords = 0x100000; // 4 MB between tests of the stop
 
 uint64_t Fnv(const uint32_t* p, size_t n)
 {
@@ -89,32 +64,50 @@ uint32_t ReadableEnd(uint32_t offset, uint32_t end, uint32_t* skip)
 
 void ScanWords(uint32_t first, uint32_t last, std::vector<ScannedShader>& out);
 
+// [deckseh] Under Wine the game's freed memory is decommitted, and it can go between VirtualQuery and the read (the
+// Deck crashed in ScanWords, 2312: rexgpu-regpu.dll+0x15AA64 a few seconds into the intro). The run is scanned
+// inside an SEH guard: a fault ends that run, the scan goes on with the next one. SEH only here; ScanWords is not
+// inlined so the fault is inside a call.
+bool ScanWordsGuarded(uint32_t first, uint32_t last, std::vector<ScannedShader>& out)
+{
+    void (*volatile scan)(uint32_t, uint32_t, std::vector<ScannedShader>&) = ScanWords;
+    __try
+    {
+        scan(first, last, out);
+        return true;
+    }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
+}
+
 // Scans [begin, end) (byte offsets into the view) and reports valid shaders.
 void ScanRange(uint32_t begin, uint32_t end, std::vector<ScannedShader>& out)
 {
     for (uint32_t offset = begin; offset < end;)
     {
-        if (g_stopped.load())
-            return;
         uint32_t next = end;
         const uint32_t stop = ReadableEnd(offset, end, &next);
         // (A shader's header reads 3 words ahead and its code up to its size: both stay within
         // the run, as ScanWords bounds them by it.)
-        if (stop > offset)
-            ScanWords(offset / 4, stop / 4, out);
+        if (stop > offset && !ScanWordsGuarded(offset / 4, stop / 4, out))
+        {
+            static std::atomic<uint32_t> logged{ 0 };
+            if (logged++ < 8)
+                Log("scan: guest memory at %08X went away while it was scanned (Wine frees it); skipped", kBase + offset);
+        }
         offset = std::max(next, offset + 4096);
     }
 }
 
-void ScanWords(uint32_t first, uint32_t runEnd, std::vector<ScannedShader>& out)
+__declspec(noinline) void ScanWords(uint32_t first, uint32_t runEnd, std::vector<ScannedShader>& out)
 {
     const uint32_t* words = GuestPtr<uint32_t>(kBase);
     const uint32_t count = runEnd;
     const uint32_t last = count >= 3 ? count - 3 : 0;
     for (uint32_t i = first; i < last; i++)
     {
-        if ((i - first) % kStopTestWords == 0 && g_stopped.load())
-            return; // regpu::StopInterrupts: no read after this
         const uint32_t w = words[i];
         // Big-endian bytes C0..C3, count low, 2B, 00 read as a little-endian word.
         if ((w & 0xFFFF00FC) != 0x002B00C0)
@@ -138,29 +131,13 @@ void ScanWords(uint32_t first, uint32_t runEnd, std::vector<ScannedShader>& out)
         const ucode::Shader parsed = ucode::Parse(code, used, type == 1);
         if (!parsed.valid)
             continue;
-        out.push_back({ type == 1, std::vector<uint32_t>(code, code + used), kBase + (i + 3) * 4 });
+        out.push_back({ type == 1, std::vector<uint32_t>(code, code + used) });
     }
 }
 }
 
 void ShaderScanNow(unsigned threads)
 {
-    // Counted in before the stop test and out after the workers joined (on every exit), so the whole
-    // pass is either waited for by ShaderScanWaitStopped or never started.
-    g_passes.fetch_add(1);
-    struct CountOut
-    {
-        ~CountOut()
-        {
-            if (g_passes.fetch_sub(1) == 1 && g_stopped.load())
-            {
-                std::lock_guard lock(g_stopMutex);
-                g_stopCv.notify_all();
-            }
-        }
-    } countOut;
-    if (g_stopped.load())
-        return;
     threads = std::clamp(threads, 1u, 16u);
     std::vector<std::vector<ScannedShader>> results(threads);
     std::vector<std::thread> workers;
@@ -169,52 +146,12 @@ void ShaderScanNow(unsigned threads)
         workers.emplace_back([&, t] { ScanRange(t * chunk, std::min(kSize, (t + 1) * chunk), results[t]); });
     for (auto& w : workers)
         w.join();
-    static LiveSwitch noConfirm("REGPU_SCAN_NO_CONFIRM");
-    const auto now = std::chrono::steady_clock::now();
     std::lock_guard lock(g_mutex);
-    // Earlier candidates old enough: report those whose bytes held still, drop the rest.
-    uint64_t changed = 0;
-    size_t keep = 0;
-    for (size_t i = 0; i < g_pending.size(); i++)
-    {
-        PendingShader& p = g_pending[i];
-        if (!noConfirm && now - p.found < kConfirmAfter)
-        {
-            if (keep != i)
-                g_pending[keep] = std::move(p);
-            keep++;
-            continue;
-        }
-        const uint32_t offset = p.shader.address - kBase, bytes = uint32_t(p.shader.code.size() * 4);
-        uint32_t skip = 0;
-        const bool same = noConfirm ||
-                          (ReadableEnd(offset, kSize, &skip) >= offset + bytes &&
-                           memcmp(GuestPtr<uint8_t>(p.shader.address), p.shader.code.data(), bytes) == 0);
-        if (same)
-        {
-            g_totalFound++;
-            g_found.push_back(std::move(p.shader));
-        }
-        else
-            changed++;
-    }
-    g_pending.resize(keep);
     for (auto& r : results)
-        for (auto& s : r)
-        {
-            if (noConfirm)
-            {
-                g_totalFound++;
-                g_found.push_back(std::move(s));
-            }
-            else
-                g_pending.push_back({ std::move(s), now });
-        }
-    if (changed)
     {
-        g_changed += changed;
-        Log("shader scan: %llu candidates changed before they were confirmed (%llu so far)", (unsigned long long)changed,
-            (unsigned long long)g_changed.load());
+        g_totalFound += r.size();
+        for (auto& s : r)
+            g_found.push_back(std::move(s));
     }
 }
 
@@ -228,22 +165,9 @@ void ShaderScanStart()
         for (;;)
         {
             Sleep(1500);
-            if (g_stopped.load())
-                return; // regpu::StopInterrupts: the thread ends
             ShaderScanNow(1);
         }
     }).detach();
-}
-
-void ShaderScanStop()
-{
-    g_stopped.store(true);
-}
-
-bool ShaderScanWaitStopped(std::chrono::steady_clock::time_point deadline)
-{
-    std::unique_lock lock(g_stopMutex);
-    return g_stopCv.wait_until(lock, deadline, [] { return g_passes.load() == 0; });
 }
 
 bool ShaderScanTake(std::vector<ScannedShader>& out, size_t maxCount)

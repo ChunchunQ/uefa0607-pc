@@ -122,6 +122,36 @@ void EnhanceMain(uint3 id : SV_DispatchThreadID)
     dst[id.xy] = float4(saturate(c.rgb + strength * (c.rgb - blur.rgb)), c.a);
 }
 
+// [nrhdr] DLSS 5 neural rendering takes a display-referred picture (it has no HDR or exposure input); a float
+// (HDR) scene is mapped to display space for it, x * scale / (1 + x * scale) then sRGB, and back afterwards.
+// con0.x: the scale (float bits); outSize.xy the size.
+float3 NrSrgbEncode(float3 v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
+float3 NrSrgbDecode(float3 v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+
+[numthreads(8, 8, 1)]
+void NrEncodeMain(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= outSize.xy))
+        return;
+    const float scale = asfloat(con0.x);
+    const float4 c = src.Load(int3(id.xy, 0));
+    float3 x = max(c.rgb, 0.0) * scale;
+    x = x / (1.0 + x);
+    dst[id.xy] = float4(NrSrgbEncode(saturate(x)), c.a);
+}
+
+[numthreads(8, 8, 1)]
+void NrDecodeMain(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= outSize.xy))
+        return;
+    const float scale = asfloat(con0.x);
+    const float4 c = src.Load(int3(id.xy, 0));
+    const float3 y = NrSrgbDecode(saturate(c.rgb));
+    const float3 x = y / max(1.0 - y, 1.0 / 1024.0);
+    dst[id.xy] = float4(x / scale, c.a);
+}
+
 // 64 threads, each a 2x2 quad of a 16x16 tile (the layout FSR 1 is written for).
 [numthreads(64, 1, 1)]
 void EasuMain(uint3 lid : SV_GroupThreadID, uint3 gid : SV_GroupID)

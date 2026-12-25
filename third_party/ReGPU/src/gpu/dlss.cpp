@@ -1,17 +1,13 @@
-// NVIDIA DLSS (Super Resolution, and DLAA at native scale) through NGX on Vulkan. The renderer hands over the scene's
-// colour, depth and motion vectors at render size and gets the upscaled image in the output image (see
-// TemporalEvaluate in renderer.cpp). Needs nvngx_dlss.dll next to the executable (copied there by the build), an RTX
-// GPU, and the device extensions NGX asks for (VK_NVX_binary_import, VK_NVX_image_view_handle: vk::Device::ngx).
-// Built only with the DLSS SDK (REGPU_DLSS); its Vulkan form has not been compiled on the machine that converted it
-// (no SDK there): check it builds before relying on it.
+// NVIDIA DLSS (Super Resolution, and DLAA at native scale) through NGX. The renderer hands
+// over the scene's colour, depth and motion vectors at render size and gets the upscaled
+// image in the output texture (see TemporalEvaluate in renderer.cpp). Needs nvngx_dlss.dll
+// next to the executable (copied there by the build) and an RTX GPU.
 #include "gpu/dlss.h"
 
-#if defined(_WIN32)
 #include <windows.h>
-#endif
 
-#include <nvsdk_ngx_vk.h>
-#include <nvsdk_ngx_helpers_vk.h>
+#include <nvsdk_ngx.h>
+#include <nvsdk_ngx_helpers.h>
 
 #include "log.h"
 
@@ -20,55 +16,65 @@ namespace
 struct Dlss
 {
     bool tried = false, available = false;
-    vk::Device* device = nullptr;
+    ID3D12Device* device = nullptr;
     NVSDK_NGX_Parameter* params = nullptr;
     NVSDK_NGX_Handle* feature = nullptr;
     DlssSetup setup{};
+    unsigned preset = 0; // [dlaapreset]
 } g_dlss;
 
 // Made up for this port (NGX wants a GUID-shaped project id).
 const char kProjectId[] = "6b3a9c2e-4f1d-4e8a-9b7c-2d5f8e1a3c47";
 
-NVSDK_NGX_Resource_VK Resource(const vk::Image& image, bool readWrite)
+// [mk9] NGX's own messages (errors and warnings) in the renderer's log.
+void NVSDK_CONV NgxLog(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature)
 {
-    const VkImageAspectFlags aspect = image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-    const VkImageSubresourceRange range{ aspect, 0, 1, 0, 1 };
-    return NVSDK_NGX_Create_ImageView_Resource_VK(image.view, image.image, range, image.desc.format, image.desc.width, image.desc.height, readWrite);
+    static int lines = 0;
+    if (lines++ < 40)
+        Log("ngx: %s", message);
 }
 }
 
-bool DlssInit(vk::Device& device)
+bool DlssInit(ID3D12Device* device)
 {
     if (g_dlss.tried)
         return g_dlss.available;
     g_dlss.tried = true;
-    g_dlss.device = &device;
-    if (!device.ngx)
-    {
-        Log("dlss: the device lacks VK_NVX_binary_import / VK_NVX_image_view_handle (not an NVIDIA GPU or driver)");
-        return false;
-    }
-    wchar_t path[260] = L".";
-#if defined(_WIN32)
-    GetTempPathW(260, path);
-#endif
-    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", path, device.instance, device.physical,
-        device.device, vkGetInstanceProcAddr, vkGetDeviceProcAddr);
+    g_dlss.device = device;
+    wchar_t path[MAX_PATH] = L".";
+    GetTempPathW(MAX_PATH, path);
+    // [mk9] nvngx_dlss.dll is looked for beside this module too (the game's folder), not only beside the exe.
+    static wchar_t dir[MAX_PATH] = L".";
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&DlssInit), &self);
+    GetModuleFileNameW(self, dir, MAX_PATH);
+    if (wchar_t* slash = wcsrchr(dir, L'\\'))
+        *slash = 0;
+    static const wchar_t* paths[] = { dir };
+    NVSDK_NGX_FeatureCommonInfo info{};
+    info.PathListInfo.Path = paths;
+    info.PathListInfo.Length = 1;
+    info.LoggingInfo.LoggingCallback = &NgxLog;
+    info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
+    NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", path, device, &info);
     if (NVSDK_NGX_FAILED(r))
     {
         Log("dlss: NGX init failed (%08X): not an NVIDIA RTX GPU or driver, or nvngx_dlss.dll missing", unsigned(r));
         return false;
     }
-    r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&g_dlss.params);
-    int supported = 0, needsUpdate = 0;
+    r = NVSDK_NGX_D3D12_GetCapabilityParameters(&g_dlss.params);
+    int supported = 0, needsUpdate = 0, initResult = 0;
     if (NVSDK_NGX_SUCCEED(r))
     {
         NVSDK_NGX_Parameter_GetI(g_dlss.params, NVSDK_NGX_Parameter_SuperSampling_Available, &supported);
         NVSDK_NGX_Parameter_GetI(g_dlss.params, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needsUpdate);
+        NVSDK_NGX_Parameter_GetI(g_dlss.params, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &initResult);
     }
     if (!supported)
     {
-        Log("dlss: not available on this GPU%s", needsUpdate ? " (needs a newer driver)" : "");
+        Log("dlss: not available on this GPU%s (capability %08X, feature init %08X, dll folder %ls)",
+            needsUpdate ? " (needs a newer driver)" : "", unsigned(r), unsigned(initResult), dir);
         return false;
     }
     g_dlss.available = true;
@@ -76,16 +82,25 @@ bool DlssInit(vk::Device& device)
     return true;
 }
 
-bool DlssEvaluate(VkCommandBuffer cb, const DlssSetup& setup, const DlssFrame& frame)
+bool DlssEvaluate(ID3D12GraphicsCommandList* list, const DlssSetup& setup, const DlssFrame& frame)
 {
     if (!g_dlss.available)
         return false;
     // (Re)create the feature when its sizes, quality or HDR mode change.
-    if (!g_dlss.feature || !(setup == g_dlss.setup))
+    // [dlaapreset] NVIDIA's render preset (model): REGPU_DLSS_PRESET=<letter> for every mode, REGPU_DLAA_PRESET=<letter> for DLAA
+    // alone (a port's choice); read every frame, not set: the DLL's own choice per mode. FIFA 08, 23 Dec 2026: the default K (and J)
+    // draws dark vertical lines over jittered grass in DLAA for some frames after a camera change; M, L and F do not.
+    const char* presetEnv = getenv("REGPU_DLSS_PRESET");
+    if ((!presetEnv || !*presetEnv) && setup.quality == 0)
+        presetEnv = getenv("REGPU_DLAA_PRESET");
+    const unsigned preset = presetEnv && *presetEnv >= 'A' && *presetEnv <= 'O' ? unsigned(*presetEnv - 'A' + 1) : 0;
+    const bool presetChanged = preset != g_dlss.preset;
+    g_dlss.preset = preset;
+    if (!g_dlss.feature || presetChanged || !(setup == g_dlss.setup))
     {
         if (g_dlss.feature)
         {
-            NVSDK_NGX_VULKAN_ReleaseFeature(g_dlss.feature);
+            NVSDK_NGX_D3D12_ReleaseFeature(g_dlss.feature);
             g_dlss.feature = nullptr;
         }
         static const NVSDK_NGX_PerfQuality_Value qualities[] = { NVSDK_NGX_PerfQuality_Value_DLAA, NVSDK_NGX_PerfQuality_Value_MaxQuality,
@@ -98,7 +113,11 @@ bool DlssEvaluate(VkCommandBuffer cb, const DlssSetup& setup, const DlssFrame& f
         create.Feature.InPerfQualityValue = qualities[setup.quality > 4 ? 1 : setup.quality];
         create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
             (setup.depthInverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0) | (setup.hdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR : 0);
-        const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT1(g_dlss.device->device, cb, 1, 1, &g_dlss.feature, g_dlss.params, &create);
+        for (const char* hint : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance })
+            NVSDK_NGX_Parameter_SetUI(g_dlss.params, hint, g_dlss.preset);
+        const NVSDK_NGX_Result r = NGX_D3D12_CREATE_DLSS_EXT(list, 1, 1, &g_dlss.feature, g_dlss.params, &create);
         if (NVSDK_NGX_FAILED(r))
         {
             Log("dlss: create failed (%08X) for %ux%u -> %ux%u", unsigned(r), setup.renderWidth, setup.renderHeight, setup.outputWidth,
@@ -107,16 +126,15 @@ bool DlssEvaluate(VkCommandBuffer cb, const DlssSetup& setup, const DlssFrame& f
             return false;
         }
         g_dlss.setup = setup;
-        Log("dlss: %ux%u -> %ux%u, quality %u%s", setup.renderWidth, setup.renderHeight, setup.outputWidth, setup.outputHeight, setup.quality,
-            setup.hdr ? ", HDR" : "");
+        const char presetName[2] = { char(preset ? 'A' + preset - 1 : 0), 0 };
+        Log("dlss: %ux%u -> %ux%u, quality %u%s, preset %s", setup.renderWidth, setup.renderHeight, setup.outputWidth, setup.outputHeight, setup.quality,
+            setup.hdr ? ", HDR" : "", preset ? presetName : "default");
     }
-    NVSDK_NGX_Resource_VK color = Resource(*frame.color, false), output = Resource(*frame.output, true), depth = Resource(*frame.depth, false),
-                          motion = Resource(*frame.motion, false);
-    NVSDK_NGX_VK_DLSS_Eval_Params eval{};
-    eval.Feature.pInColor = &color;
-    eval.Feature.pInOutput = &output;
-    eval.pInDepth = &depth;
-    eval.pInMotionVectors = &motion;
+    NVSDK_NGX_D3D12_DLSS_Eval_Params eval{};
+    eval.Feature.pInColor = frame.color;
+    eval.Feature.pInOutput = frame.output;
+    eval.pInDepth = frame.depth;
+    eval.pInMotionVectors = frame.motion;
     eval.InJitterOffsetX = frame.jitterX;
     eval.InJitterOffsetY = frame.jitterY;
     eval.InRenderSubrectDimensions = { setup.renderWidth, setup.renderHeight };
@@ -124,7 +142,7 @@ bool DlssEvaluate(VkCommandBuffer cb, const DlssSetup& setup, const DlssFrame& f
     eval.InMVScaleX = frame.motionScaleX;
     eval.InMVScaleY = frame.motionScaleY;
     eval.InFrameTimeDeltaInMsec = frame.frameTimeMs;
-    const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(cb, g_dlss.feature, g_dlss.params, &eval);
+    const NVSDK_NGX_Result r = NGX_D3D12_EVALUATE_DLSS_EXT(list, g_dlss.feature, g_dlss.params, &eval);
     if (NVSDK_NGX_FAILED(r))
     {
         static int logged = 0;

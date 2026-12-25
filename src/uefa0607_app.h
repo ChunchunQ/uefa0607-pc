@@ -69,7 +69,7 @@ class Uefa0607App : public rex::ReXApp {
   }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
-    // ReGPU (Vulkan) when rexgpu-regpu.dll is beside the exe (offline_setup.cpp)
+    // ReGPU (Direct3D 12) when rexgpu-regpu.dll is beside the exe (offline_setup.cpp)
     uefa0607::ApplyStartSettings(config);
     if (config.gpu_plugin.empty())
       config.gpu_plugin = "xenos";

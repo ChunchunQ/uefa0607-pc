@@ -1,16 +1,14 @@
-// rexgpu-regpu for UEFA Champions League 2006-2007: ReGPU (braaap-stututu/ReGPU main, Vulkan only) behind ReXGlue's
-// GPU plugin interface. From Euro 2008's glue (itself MK9's, from Glue2GPU's plugin, MIT) without the D3D12-only
-// pieces: the D3D12 ImGui overlay (on Vulkan: overlay_vk.cpp through Host::presentOverlayVk, our ReGPU patch
-// [nobk-overlay]), the first-start boot screen (Host::bootScreenSized / bootScreenEnd are MK9 patches), neural
-// rendering and frame generation. Live settings (frame rate, upscaler, filtering, MSAA, resolution) are read at every
-// swap (Host::onSwap) from the game's uefa0607_* settings.
+// rexgpu-regpu for UEFA Champions League 2006-2007: ReGPU on Direct3D 12 (ChunchunQ/ReGPU-nobk, branch nobk-d3d12) behind
+// ReXGlue's GPU plugin interface. FIFA 07's glue (same EA engine; Euro 2008's, MK9's, Glue2GPU's, MIT) with UCL's boot screen,
+// shader finder and shader fixes. Owner, 25 Dec 2026: "vulkan özel sürümünde birçok kişi düşük fps sorunu yaşamış, o yüzden
+// normal d3d12'ye geri dönüyoruz" (regpu_vulkan\ kept for A/B).
 #include "regpu_graphics_system.h"
+#include "overlay.h"
 #include "stack_dump.h"
-#include "overlay_vk.h"
+#include "uefa0607_shaders.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -65,11 +63,12 @@ REXCVAR_DEFINE_INT32(anisotropic_override, -1, "Display",
 REXCVAR_DEFINE_INT32(resolution_scale, 1, "Display",
                      "Drawing size: 1 1280x720, 2 2560x1440, 3 3840x2160 (ReGPU)");
 
-std::vector<regpu::ScannedShader> UclStaticShaders(); // [uclboot] uefa0607_static_shaders.cpp
+extern const char kUclPipelineSeed[];  // regpu\seed\pipelines.manifest, compiled in (CMakeLists.txt)
+// [uclboot] The game's shaders from the player's files, compiled on the first start, and the screen shown meanwhile.
+std::vector<regpu::ScannedShader> UclStaticShaders(); // uefa0607_static_shaders.cpp
 bool UclStaticShadersSaved();
 void UclBootArtStart(); // uefa0607_boot_screen.cpp
-bool UclBootScreen(const wchar_t* title, uint32_t done, uint32_t total, std::vector<uint8_t>& rgba); // uefa0607_boot_screen.cpp
-extern const char kUclPipelineSeed[];  // regpu\seed\pipelines.manifest, compiled in (CMakeLists.txt)
+bool UclBootScreen(const wchar_t* title, uint32_t done, uint32_t total, std::vector<uint8_t>& rgba);
 
 namespace glue2gpu
 {
@@ -181,7 +180,7 @@ regpu::Writeback ResolveWriteback(const regpu::ResolveCopy& copy)
 void InterruptLockAcquire(int) {}
 void InterruptLockRelease() {}
 
-// The title paces itself by VdQueryVideoMode's refresh rate (video_mode_refresh_rate);
+// The title paces itself by VdQueryVideoMode's refresh rate (MK9: video_mode_refresh_rate=60);
 // ReGPU's vblank follows it.
 void RefreshRateLoop()
 {
@@ -203,168 +202,11 @@ void SetSwitchDefault(const char* name, bool env_too)
     regpu::driver::SetSwitch(name, true);
 }
 
-// F1 > SETTINGS > Upscaling (the cvar uefa0607_upscaler), read every frame: ReGPU switches the upscaler and
+// [mk9] F1 > SETTINGS > Upscaling (mk9.exe's cvar mk9_upscaler), read every frame: ReGPU switches the upscaler and
 // its quality without a restart. DLSS / FSR 3 come from regpu-upscalers.dll; without it, or on a GPU without DLSS,
 // ReGPU falls back to FSR 1. GLUE2GPU_UPSCALER (a test switch) wins.
-// F1 > SETTINGS > Frame rate / VSync (uefa0607_frame_rate, the SDK's vsync), read every
+// [euro2008] F1 > SETTINGS > Frame rate / VSync (euro2008.exe's uefa0607_frame_rate, the SDK's vsync), read every
 // frame: ReGPU's frame cap follows them live (the game's video mode refresh follows the same row, RefreshRateLoop).
-// [snapindex] trunc / floor / frac of a value that should be a whole number but comes out a hair under it on the PC
-// (Xenos arithmetic and interpolation land on the integer). Two cases in UCL 06-07 (13 Dec):
-// - the pitch pixel shader (520093298a053239) truncs an interpolated cell number (the same integer at the three
-//   corners) and reads the cell's atlas offset from a 2048x2 RGBA32F table: the neighbouring cell on some pixels,
-//   horizontal streaks on the grass (ps edit "r3.z = round(r3.z)" A/B);
-// - the player vertex shaders turn a bone number into a row of the 256x128 bone texture with
-//   trunc(bone * (1/bones per row)): 0.99999994 instead of 1 gave the row above, a wrong bone, legs merged.
-// In shaders that use these, from the game's code on, trunc/floor/frac take their argument snapped to the nearest
-// whole number when within 1e-5 of it (for large values within 4 float steps, |v| * 4.8e-7; the first form,
-// 1e-5 * |v|, snapped any value above 50000), and pixel shader inputs are snapped the same way. A value moved by 1e-5
-// is not visible. Which shaders: [snapscope] below. UEFA0607_NO_SNAP=1: off (A/B).
-const char* kNobkSnap =
-    "float NobkSnap(float v) { float r = round(v); return abs(v - r) <= max(1e-5, abs(v) * 4.8e-7) ? r : v; }\n"
-    "float2 NobkSnap(float2 v) { float2 r = round(v); return abs(v - r) <= max(1e-5, abs(v) * 4.8e-7) ? r : v; }\n"
-    "float3 NobkSnap(float3 v) { float3 r = round(v); return abs(v - r) <= max(1e-5, abs(v) * 4.8e-7) ? r : v; }\n"
-    "float4 NobkSnap(float4 v) { float4 r = round(v); return abs(v - r) <= max(1e-5, abs(v) * 4.8e-7) ? r : v; }\n"
-    "#define NobkTrunc(v) trunc(NobkSnap(v))\n"
-    "#define NobkFloor(v) floor(NobkSnap(v))\n"
-    "#define NobkFrac(v) frac(NobkSnap(v))\n";
-
-uint32_t RewriteShader(uint64_t hash, std::string& hlsl, bool pixel)
-{
-    // [nocull] Vertex shaders that read a texture (the bone matrices of players, referees, keepers) get tag bit 31: their
-    // draws are not culled (ReGPU [nobk-tagnocull]). The player mesh has one leg mirrored, wound the other way; with
-    // back-face culling that leg vanished in the main pass (its shadow had both). UEFA0607_CULL_SKINNED=1: cull (A/B).
-    uint32_t tagBits = 0;
-    static const bool cullSkinned = std::getenv("UEFA0607_CULL_SKINNED") != nullptr;
-    if (!pixel && !cullSkinned && hlsl.find(", false, true, regLod") != std::string::npos)
-        tagBits = 0x80000000u;
-    // [idxswz] A/B (13 Dec evening): UEFA0607_IDX_SWIZZLE=yxwz|wzyx reorders the 8_8_8_8 bone indices of skinned vertex
-    // shaders (arms and torsos bent while one-bone parts look right: indices paired with the wrong weights?).
-    if (tagBits)
-        if (const char* swz = std::getenv("UEFA0607_IDX_SWIZZLE"); swz && std::strlen(swz) == 4)
-            for (size_t at = hlsl.find(", 6, false, false) * 1;"); at != std::string::npos; at = hlsl.find(", 6, false, false) * 1;", at + 1))
-            {
-                const size_t end = at + std::strlen(", 6, false, false) * 1;");
-                hlsl.insert(end, std::string(" t = t.") + swz + ";");
-                REXLOG_INFO("glue2gpu: [idxswz] vertex shader {:016x}: bone indices .{}", hash, swz);
-            }
-    // [qpatch] (14 Dec) The goal nets are tessellated quad patches (primitive 0x12; ReGPU [nobk-qpatch] expands each
-    // patch into a grid whose vertex ids carry the patch index and the grid step). The net's vertex shader reads the
-    // patch index in r0.x and its (u, v) in r0.yz, as the Xenos tessellator sets them, and r1.x = 0 (edge swizzle).
-    // Without it the nets were not drawn at all (only their five back ropes). UEFA0607_QPATCH_VS=hash,... adds shaders.
-    bool qpatch = false;
-    if (!pixel)
-    {
-        char name[17];
-        std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash));
-        static const std::string extra = std::getenv("UEFA0607_QPATCH_VS") ? std::getenv("UEFA0607_QPATCH_VS") : "";
-        const size_t at = hlsl.find("r0.x = float(vindex);");
-        if (at != std::string::npos && (std::strcmp(name, "4526d0dd8623e330") == 0 || extra.find(name) != std::string::npos))
-        {
-            hlsl.insert(at + std::strlen("r0.x = float(vindex);"),
-                " if (vindex & 0x40000000u) { const float qn = float(((vindex >> 16) & 15u) + 1u);"
-                " r0 = float4(float(vindex & 0xFFFFu), float((vindex >> 20) & 31u) / qn, float((vindex >> 25) & 31u) / qn, 0);"
-                " r1.x = 0; }");
-            qpatch = true;
-            REXLOG_INFO("glue2gpu: [qpatch] vertex shader {:016x}: tessellated quad patch inputs", hash);
-        }
-    }
-    if (qpatch)
-        tagBits |= 1u; // the HLSL path (the direct SPIR-V translation would skip this edit)
-    static const bool off = std::getenv("UEFA0607_NO_SNAP") != nullptr;
-    static const bool offVs = std::getenv("UEFA0607_NO_SNAP_VS") != nullptr, offPs = std::getenv("UEFA0607_NO_SNAP_PS") != nullptr;
-    if (off || (pixel ? offPs : offVs))
-        return tagBits;
-    // [snapscope] (13 Dec 20:30-21:35) Only the shaders that need it. Snapping every shader with a trunc/floor/frac
-    // emptied the stands on Vulkan (UEFA0607_NO_SNAP=1 brought them back): the stadium's pixel shader
-    // (5005d105158e1c3d: stands, seats and the crowd on them, found with a live tint) truncs its cell numbers like the
-    // pitch does, but its numbers sit just under the whole number on purpose, and the skinned crowd people's vertex
-    // shaders (3 vertex fetches) lost them too (A/B with UEFA0607_NO_SNAP_VS / _PS). Kept: the players' skinned vertex
-    // shaders (three bone rows, texel offsets 0.5/1.5/2.5, 5+ vertex fetches) and the pitch's pixel shader
-    // (520093298a053239; more hashes in UEFA0607_SNAP_PS, comma-separated). UEFA0607_SNAP_ALL=1: the old behaviour.
-    static const bool all = std::getenv("UEFA0607_SNAP_ALL") != nullptr;
-    if (!pixel && !all)
-    {
-        if (hlsl.find("float2(1.5, 0.5)") == std::string::npos)
-            return tagBits;
-        size_t fetches = 0;
-        for (size_t at = hlsl.find("VFetch(95,", hlsl.find("void GuestVS(")); at != std::string::npos; at = hlsl.find("VFetch(95,", at + 1))
-            fetches++;
-        if (fetches < 5)
-            return tagBits;
-    }
-    if (pixel && !all)
-    {
-        char name[17];
-        std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(hash));
-        static const std::string extra = std::getenv("UEFA0607_SNAP_PS") ? std::getenv("UEFA0607_SNAP_PS") : "";
-        // [snapgoal] (14 Dec) c9c9277bb2049398 = stadium objects drawn from an atlas the same way (goal posts and the track behind
-        // the goal, found with a live tint): unsnapped, posts came out black and speckled and the track in horizontal streaks.
-        // [snapstadium] (14 Dec 07:50) the stadium shader 5005d105158e1c3d after all (stands, ad boards, the blue fascias: a ps
-        // edit showing frac(cell number) speckled between 0 and 0.9999 per pixel, i.e. the numbers straddle the whole number
-        // on the PC; unsnapped: dark noisy ad boards, blocky fascias, flickering stands), the goal-mouth / pitch-wear decal
-        // a5c73fba26262d14 (a dark blocky patch in front of the goal) and the LED band b0a600f7dfe167cf. With the crowd
-        // atlas fixed ([nobk-reglod]) the stands stay full with them snapped (13 Dec they emptied; checked 14 Dec 07:45).
-        static const char* const kSnapPs[] = { "520093298a053239", "c9c9277bb2049398", "5005d105158e1c3d", "a5c73fba26262d14",
-            "b0a600f7dfe167cf" };
-        bool listed = extra.find(name) != std::string::npos;
-        for (const char* h : kSnapPs)
-            listed = listed || std::strcmp(name, h) == 0;
-        if (!listed)
-            return tagBits;
-    }
-    // The game's code: main for a pixel shader, GuestVS (and the wrapper after it) for a vertex shader.
-    const size_t start = hlsl.find(pixel ? "float4 main(VSOut input)" : "void GuestVS(");
-    if (start == std::string::npos)
-        return tagBits;
-    size_t changed = 0;
-    for (const char* op : { "trunc(", "floor(", "frac(" })
-    {
-        const std::string from = op;
-        const std::string to = from == "trunc(" ? "NobkTrunc(" : from == "floor(" ? "NobkFloor(" : "NobkFrac(";
-        for (size_t at = hlsl.find(from, start); at != std::string::npos; at = hlsl.find(from, at + to.size()))
-        {
-            const char before = at ? hlsl[at - 1] : ' ';
-            if (std::isalnum(static_cast<unsigned char>(before)) || before == '_' ||
-                hlsl.compare(at, 18, "floor(input.pos.xy") == 0) // ReGPU's own preamble: left alone
-            {
-                at += from.size();
-                continue;
-            }
-            hlsl.replace(at, from.size(), to);
-            changed++;
-        }
-    }
-    if (!changed)
-        return tagBits;
-    if (pixel)
-    {
-        // Pixel shader inputs too, after the last input load ("float4 rN = input.o[N];").
-        size_t last = std::string::npos;
-        for (size_t at = hlsl.find("= input.o[", start); at != std::string::npos; at = hlsl.find("= input.o[", at + 1))
-            last = at;
-        if (last != std::string::npos)
-        {
-            const size_t eol = hlsl.find('\n', last);
-            std::string snaps;
-            for (size_t at = hlsl.find("    float4 r", start); at != std::string::npos && at < eol; at = hlsl.find("    float4 r", at + 1))
-            {
-                const size_t eq = hlsl.find(" = input.o[", at);
-                if (eq == std::string::npos || eq > hlsl.find('\n', at))
-                    continue;
-                const std::string reg = hlsl.substr(at + 11, eq - (at + 11));
-                snaps += "    " + reg + " = NobkSnap(" + reg + ");\n";
-            }
-            if (eol != std::string::npos)
-                hlsl.insert(eol + 1, snaps);
-        }
-    }
-    hlsl.insert(start, kNobkSnap);
-    static std::atomic<int> logged{ 0 };
-    if (logged.fetch_add(1) < 40)
-        REXLOG_INFO("glue2gpu: [snapindex] {} shader {:016x}: {} trunc/floor/frac snapped", pixel ? "pixel" : "vertex", hash, changed);
-    return 1u | tagBits; // (a tag: the HLSL path, not the direct SPIR-V translation, which would skip this edit)
-}
-
 void ApplyFrameRateSetting()
 {
     static std::string last;
@@ -389,23 +231,31 @@ void ApplyUpscalerSetting()
         return v;
     };
     std::string value = unquoted(rex::cvar::GetFlagByName("uefa0607_upscaler"));
-    // [nrvk] DLSS5 NR (F1 row, uefa0607_neural off / on = fast / full): ReGPU's nr_vk.cpp reads REGPU_NR_PRESET (2 fast,
-    // 1 full) every frame. It runs after DLSS / DLAA, so with Upscaling Off it gets DLAA underneath (as the D3D12 ports).
-    const std::string neural = unquoted(rex::cvar::GetFlagByName("uefa0607_neural"));
-    const char* preset = neural == "full" ? "1" : neural == "on" ? "2" : nullptr;
-    if (preset && (value.empty() || value == "off" || value.rfind("fsr", 0) == 0))
+    // "DLSS5 NR + FG" (mk9_neural): neural rendering by regpu-nr.dll; it needs ReGPU's temporal path, so with
+    // Upscaling off it runs DLAA (native resolution) underneath.
+    // "on" = fast model, "full" = full model: regpu-nr.dll reads REGPU_NR_PRESET (2 fast, 1 full) every frame and
+    // recreates its feature when it changes.
+    const std::string nr_value = unquoted(rex::cvar::GetFlagByName("uefa0607_neural"));
+    const bool neural = nr_value == "on" || nr_value == "full";
+    SetEnvironmentVariableA("REGPU_NR_PRESET", nr_value == "full" ? "1" : "2");
+    // "Frame generation" (mk9_framegen): off / fsr (AMD, ReGPU fsr3_fg.cpp; "on" from the first build) / dlss (NVIDIA,
+    // dlssg.cpp); it needs the temporal path too.
+    const std::string fg_value = unquoted(rex::cvar::GetFlagByName("uefa0607_framegen"));
+    const uint32_t framegen = fg_value == "dlss" ? 2u : (fg_value == "fsr" || fg_value == "on") ? 1u : 0u;
+    if ((neural || framegen) && (value.empty() || value == "off"))
         value = "dlaa";
-    const std::string key = value + "+ms" + std::to_string(regpu::GetConfig().msaa) + "+nr" + (preset ? preset : "0");  // [livemsaa] (upscaling waits for MSAA off)
+    const std::string key = value + (neural ? "+nr" + nr_value : "") + "+fg" + std::to_string(framegen) +
+                            "+ms" + std::to_string(regpu::GetConfig().msaa);  // [livemsaa] (upscaling waits for MSAA off)
     if (key == last)
         return;
     last = key;
-    SetEnvironmentVariableA("REGPU_NR_PRESET", preset);   // (only when it changes: regpuctl's env can A/B it meanwhile)
+    regpu::GetConfig().neural = neural ? 1u : 0u;
+    regpu::GetConfig().frameGeneration = framegen;
     using Up = regpu::Config::Upscaler;
     struct Mode { const char* name; Up upscaler; uint32_t quality; };
     static const Mode modes[] = { { "dlaa", Up::Dlss, 0 }, { "dlss_quality", Up::Dlss, 1 }, { "dlss_balanced", Up::Dlss, 2 },
         { "dlss_performance", Up::Dlss, 3 }, { "fsr_native", Up::Fsr3, 0 }, { "fsr_quality", Up::Fsr3, 1 },
-        { "fsr_balanced", Up::Fsr3, 2 }, { "fsr_performance", Up::Fsr3, 3 }, { "fsr1_quality", Up::Fsr1, 1 },
-        { "fsr1_balanced", Up::Fsr1, 2 }, { "fsr1_performance", Up::Fsr1, 3 } };
+        { "fsr_balanced", Up::Fsr3, 2 }, { "fsr_performance", Up::Fsr3, 3 } };
     regpu::Config& config = regpu::GetConfig();
     config.upscaler = Up::Off;
     config.quality = 1;
@@ -423,8 +273,8 @@ void ApplyUpscalerSetting()
         REXLOG_INFO("glue2gpu: upscaling {} waits for anti-aliasing to turn off (MSAA {}x is on)", value, config.msaa);
         return;
     }
-    REXLOG_INFO("glue2gpu: upscaling {}{}", config.upscaler == Up::Off ? "off" : value,
-                preset ? (preset[0] == '1' ? ", DLSS5 NR full" : ", DLSS5 NR fast") : "");
+    REXLOG_INFO("glue2gpu: upscaling {}{}{}", config.upscaler == Up::Off ? "off" : value, neural ? ", neural rendering on" : "",
+                framegen == 2 ? ", DLSS frame generation" : framegen == 1 ? ", FSR frame generation" : "");
 }
 // [liveaniso] F1 > SETTINGS > Texture filtering, read every frame like the upscaler (owner, 27 Nov: no restart):
 // ReGPU writes the new samplers into the next bank and the draws switch to it (renderer.cpp SamplerTable()).
@@ -509,18 +359,13 @@ void ApplyLiveRender()
         }
     }
 }
-// Every swap (Host::onSwap, the renderer's thread): the live settings, at most every 250 ms (cvar reads take a lock).
-void ApplyLiveSettings()
+void PresentOverlayUcl(void* queue, void* back_buffer)
 {
-    static auto last = std::chrono::steady_clock::time_point{};
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last < std::chrono::milliseconds(250))
-        return;
-    last = now;
     ApplyUpscalerSetting();
-    ApplyFrameRateSetting();
+    ApplyFrameRateSetting();   // [euro2008]
     ApplyTextureFiltering();
     ApplyLiveRender();
+    OverlayPresent(queue, back_buffer);
 }
 }  // namespace
 
@@ -538,11 +383,6 @@ void ReGpuGraphicsSystem::FillHost()
     regpu::Host& host = regpu::GetHost();
     host.base = g_memory->virtual_membase();
     host.physicalSection = nullptr;
-    // [physview] ReGPU reads and writes guest physical memory (0xA0000000-0xBFFFFFFF) through ReXGlue's physical view,
-    // committed and read-write from start to end (Memory::Initialize pre-commits it), not through the game's
-    // 0xA0000000 view: its pages stay no-access where the game allocated from 0xC0000000 / 0xE0000000, and an IM_LOAD
-    // from such memory crashed the command processor at the first match load (13 Dec). Our ReGPU patch [nobk-physview].
-    host.physicalBase = g_memory->physical_membase();
     host.alloc = Alloc;
     host.createThread = CreateThread;
     host.currentPcr = CurrentPcr;
@@ -551,26 +391,19 @@ void ReGpuGraphicsSystem::FillHost()
     host.interruptLockRelease = InterruptLockRelease;
     host.logThreadStacks = LogThreadStacks;
     host.resolveWriteback = ResolveWriteback;
-    host.rewriteShader = RewriteShader; // [snapindex]
-    // [nobk-overlay] The F1 panel, toasts and the FPS corner (ReXApp ImGui) drawn into ReGPU's swap chain image.
-    host.presentOverlayVk = [](const regpu::PresentOverlayVk& frame) { OverlayPresentVk(frame); };
-    host.onSwap = [](uint64_t frame) {
-        g_swapCount.store(frame, std::memory_order_relaxed);
-        ApplyLiveSettings();
-    };
+    host.onSwap = [](uint64_t frame) { g_swapCount.store(frame, std::memory_order_relaxed); UclOnSwap(frame); };
+    host.presentOverlay = PresentOverlayUcl; // ReXGlue's ImGui dialogs (overlay.cpp), after the upscaling setting
     // Pipelines seen on other PCs: built as soon as their shaders exist (REGPU_NO_SEED_PIPELINES=1: off).
     if (kUclPipelineSeed[0])
         host.pipelineSeed = [] { return kUclPipelineSeed; };
-    // [uclboot] fast first start (NEW_PORT.md section 5): every shader of the game files (uefa0607_static_shaders.cpp),
-    // compiled behind the boot screen made from the player's intro movie (uefa0607_boot_screen.cpp).
+    // Every shader of the game compiled on the first start, behind a NOBK.Online progress screen
+    // (REGPU_NO_STATIC_SHADERS=1: as before, compiled as the game makes them).
     host.staticShaders = UclStaticShaders;
     host.staticShadersSaved = UclStaticShadersSaved;
     host.bootScreen = UclBootScreen;
+    host.rewriteShader = UclRewriteShader; // [snapindex] (uefa0607_shaders.cpp)
+    host.neuralAfterDraw = UclNeuralAfterDraw; // [nrlate] DLSS5 NR after the game's own colour grading (GRAPHICS.md 51)
     UclBootArtStart();
-    // [nrpresent] DLSS5 NR on the finished picture, after the game's own post-processing (ReGPU NrFrontBuffer): on the
-    // scene image it barely showed (owner, 17 Dec: "it only changes the shadows"). As before: regpuctl "switch REGPU_NR_AT_PRESENT 0".
-    if (!GetEnvironmentVariableA("REGPU_NR_AT_PRESENT", nullptr, 0))
-        _putenv_s("REGPU_NR_AT_PRESENT", "1");   // the CRT's copy too: ReGPU's switches read getenv()
 }
 
 X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* dispatcher,
@@ -586,7 +419,8 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* di
             rex::cvar::SetFlagByName(name, v);
 
     regpu::Config& config = regpu::GetConfig();
-    // 60 fps with vsync until the frame rate setting (uefa0607_frame_rate) is read at the first swap.
+    // MK9's game logic runs once per frame: 60 fps with vsync. vsync=false is the launcher's
+    // "unlock FPS" test mode (the game then also runs faster): no cap.
     config.vsync = rex::cvar::GetFlagByName("vsync") != "false";
     config.maxFps = config.vsync ? 60 : 1000;
     const int scale = std::clamp(std::atoi(rex::cvar::GetFlagByName("resolution_scale").c_str()), 1, 3);
@@ -612,19 +446,19 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* di
     if (cacheRoot_.empty())
         if (const std::string root = rex::cvar::GetFlagByName("cache_root"); !root.empty())
             cacheRoot_ = PathFromUtf8(root);
-    // Not beside the exe: updates replace it. The game's userdata\cache.
+    // Not beside mk9.exe: testers replace bin\ with every update. The launcher's userdata\cache.
     if (cacheRoot_.empty())
         if (const std::string user = rex::cvar::GetFlagByName("user_data_root"); !user.empty())
             cacheRoot_ = PathFromUtf8(user) / "cache";
     if (!cacheRoot_.empty())
-        config.userDir = cacheRoot_ / "regpu";
+        config.userDir = cacheRoot_ / "regpu_d3d12";
     {
         const std::string aniso = rex::cvar::GetFlagByName("anisotropic_override");
         const int level = aniso.empty() ? -1 : std::atoi(aniso.c_str());
         regpu::SetAnisotropy(level <= 0 ? level : 1 << (level - 1));
     }
     {
-        // Anti-aliasing (uefa0607_msaa: 1 off, 2, 4, 8): ReGPU draws the game's render targets
+        // Anti-aliasing (mk9.exe's setting mk9_msaa: 1 off, 2, 4, 8): ReGPU draws the game's render targets
         // multisampled and resolves them; it drops to the most the graphics card supports.
         const int samples = std::atoi(rex::cvar::GetFlagByName("uefa0607_msaa").c_str());
         config.msaa = (samples == 2 || samples == 4 || samples == 8) ? uint32_t(samples) : 1u;
@@ -644,29 +478,14 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* di
     // Console behaviour: resolves into the image's own base, gamma-encoded fetches and resolves of
     // k_8_8_8_8_GAMMA, vertex fetches not bounded by the fetch constant's size, filtering from the
     // fetch constant, fences written when the command processor reaches them.
-    // [noimport] Vertex data is copied, guest memory is not imported (REGPU_NO_HOST_IMPORT, our ReGPU patch
-    // [nobk-noimport]). With the import (VK_EXT_external_memory_host over the 512 MB of guest physical memory, from the
-    // game's 0xA0000000 view or ReXGlue's physical view alike) every run ended with VK_ERROR_DEVICE_LOST at the second
-    // frame on the RTX 3070 (driver 621.47), even with REGPU_NO_GPU_WORK; without it the game runs (13 Dec A/B,
-    // GRAPHICS.md 1). REGPU_NO_HOST_IMPORT=0 tries the import.
-    if (!std::getenv("REGPU_NO_HOST_IMPORT"))
-        _putenv_s("REGPU_NO_HOST_IMPORT", "1");
-    // [fullhash] Without the import every vertex range is copied, and ReGPU checks one past 16 KB for changes with 16
-    // samples only (renderer.cpp UploadGuest: the full hash is for the mapped case). The game rewrites large vertex
-    // ranges each frame (player meshes, crowd): with samples the copies went stale, players looked one-legged and the
-    // stands streaky (13 Dec). Every range is hashed in full. REGPU_UPLOAD_FULL_HASH_KB set by hand wins.
-    if (std::getenv("REGPU_NO_HOST_IMPORT") && std::string(std::getenv("REGPU_NO_HOST_IMPORT")) != "0" && !std::getenv("REGPU_UPLOAD_FULL_HASH_KB"))
-        _putenv_s("REGPU_UPLOAD_FULL_HASH_KB", "1048576");
     SetSwitchDefault("REGPU_RESOLVE_IMAGE_BASE", true);
     SetSwitchDefault("REGPU_TEXTURE_GAMMA", true);
     SetSwitchDefault("REGPU_RESOLVE_GAMMA", false);
     SetSwitchDefault("REGPU_NO_FETCH_BOUNDS", false);
     SetSwitchDefault("REGPU_ANISO_FROM_FETCH", false);
-    // UEFA0607_NO_EARLY_FENCES=1: fences only after the host GPU read the draws' data (A/B for player poses).
-    if (!std::getenv("UEFA0607_NO_EARLY_FENCES"))
-        SetSwitchDefault("REGPU_EARLY_FENCES", true);
+    SetSwitchDefault("REGPU_EARLY_FENCES", true);
     // Performance: draws translated on a thread of their own; one sample per 2D fetch.
-    // [pieces] (BF:BC, GRAPHICS.md 9-10): with 8+ hardware threads the draws are cut into pieces translated
+    // [euro2008] [pieces] (BF:BC, GRAPHICS.md 9-10): with 8+ hardware threads the draws are cut into pieces translated
     // on 4 workers (REGPU_DRAW_WORKERS) instead of one draw thread; GLUE2GPU_DRAW_THREAD=1 forces the draw thread.
     // Measured 1 Dec: the pool never went parallel in Euro 2008 ("segments ... (0 parallel)") and the cutscene limit
     // was the game's own 40 fps wait, so the draw thread stays the default; UEFA0607_PIECES=1 turns the pool on.

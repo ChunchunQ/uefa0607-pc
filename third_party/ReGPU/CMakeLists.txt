@@ -20,6 +20,10 @@ set(REGPU_FFX "" CACHE PATH "AMD FidelityFX SDK's Kits/FidelityFX folder (FSR1 s
 option(REGPU_FSR3 "AMD FSR 3 upscaling (needs the FidelityFX SDK's signed DLLs)" OFF)
 option(REGPU_DLSS "NVIDIA DLSS (needs the DLSS SDK)" OFF)
 set(REGPU_DLSS_DIR "" CACHE PATH "NVIDIA DLSS SDK folder (with REGPU_DLSS)")
+# [mk9] DLSS and FSR 3 in regpu-upscalers.dll (src/gpu/upscaler_module.cpp) instead of the renderer: the vendors'
+# SDKs stay out of it, and a package ships or leaves out the upscalers by file.
+set(REGPU_STREAMLINE "" CACHE PATH "[mk9] NVIDIA Streamline SDK folder (include/sl.h): DLSS frame generation in regpu-upscalers.dll")
+option(REGPU_UPSCALER_MODULE "Build DLSS / FSR 3 as regpu-upscalers.dll, loaded at run time" OFF)
 set(REGPU_D3DCOMPILER "C:/Program Files (x86)/Windows Kits/10/Redist/D3D/x64/d3dcompiler_47.dll" CACHE FILEPATH
     "Redistributable d3dcompiler_47.dll, to ship beside the game executable (src/gpu/d3dcompiler.cpp)")
 
@@ -49,38 +53,20 @@ if(NOT REGPU_FSR1_CS AND NOT EXISTS "${REGPU_FFX}/upscalers/fsr3/include/gpu/fsr
 endif()
 
 file(GLOB_RECURSE REGPU_SOURCES CONFIGURE_DEPENDS src/*.cpp)
-# Vulkan (branch `vulkan`: becoming ReGPU's one render backend, docs/vulkan-conversion-plan.md). Always built. Vulkan
-# itself is loaded at run time through volk (thirdparty/volk), so only headers are needed: the vendored
-# thirdparty/Vulkan-Headers unless REGPU_VULKAN_HEADERS names others. Memory: VMA (thirdparty/vma). The shaders go to
-# SPIR-V through dxcompiler.dll (DirectXShaderCompiler, with dxil.dll), which the port ships beside its executable.
-set(REGPU_VULKAN ON)
-set(REGPU_VULKAN_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/Vulkan-Headers/include" CACHE PATH "Vulkan headers (the folder containing vulkan/vulkan.h)")
+list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/upscaler_module.cpp")  # [mk9] the module's own
+list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/dlssg.cpp")  # [mk9] module only
+if(REGPU_UPSCALER_MODULE)
+    list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr3.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/dlss.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr3_fg.cpp")
+endif()
 if(NOT REGPU_FSR3)
-    list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr3.cpp")
+    list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr3.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr3_fg.cpp")
 endif()
 if(NOT REGPU_DLSS)
     list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/dlss.cpp")
-    list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/nr_vk.cpp") # [nobk-nrvk]
-endif()
-# Intel XeSS (src/gpu/xess.cpp, FM3 port session 43): the SDK's headers (libxess.dll is loaded at run time, beside the exe).
-set(REGPU_XESS_DIR "" CACHE PATH "Intel XeSS SDK folder (with inc/xess/xess_vk.h); empty: built without")
-if(NOT (REGPU_XESS_DIR AND EXISTS "${REGPU_XESS_DIR}/inc/xess/xess_vk.h"))
-    list(REMOVE_ITEM REGPU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/xess.cpp")
 endif()
 
-# The FSR1, depth copy, gamma and enhance compute shaders, compiled into a header at build time (SPIR-V, by DXC: the Vulkan
-# SDK's, REGPU_DXC_EXE, or dxc on PATH).
-file(GLOB REGPU_SDK_DXC "$ENV{VULKAN_SDK}/Bin/dxc.exe" "C:/VulkanSDK/*/Bin/dxc.exe" "$ENV{VULKAN_SDK}/bin/dxc")
-set(REGPU_SDK_DXC_FIRST "")
-if(REGPU_SDK_DXC)
-    list(SORT REGPU_SDK_DXC ORDER DESCENDING)
-    list(GET REGPU_SDK_DXC 0 REGPU_SDK_DXC_FIRST)
-endif()
-if(REGPU_SDK_DXC_FIRST)
-    set(REGPU_DXC_EXE "${REGPU_SDK_DXC_FIRST}" CACHE FILEPATH "DXC with SPIR-V output (for ReGPU's embedded compute shaders)")
-else()
-    find_program(REGPU_DXC_EXE NAMES dxc DOC "DXC with SPIR-V output (for ReGPU's embedded compute shaders)")
-endif()
+# The FSR1, depth copy, gamma and enhance compute shaders, compiled into a header at build time.
 set(REGPU_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${REGPU_GENERATED}")
 if(REGPU_FSR1_CS)
@@ -89,93 +75,65 @@ if(REGPU_FSR1_CS)
         DEPENDS "${REGPU_FSR1_CS}")
 else()
 add_custom_command(OUTPUT "${REGPU_GENERATED}/fsr1_cs.h"
-    COMMAND py -3 -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py" --dxc "${REGPU_DXC_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr1.hlsl" "${REGPU_GENERATED}/fsr1_cs.h"
-            EasuMain,RcasMain,DepthCopyMain,GammaMain,EnhanceMain,ViewMain "${REGPU_FFX}/api/internal/gpu" "${REGPU_FFX}/upscalers/fsr3/include/gpu/fsr1"
+    COMMAND py -3 -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr1.hlsl" "${REGPU_GENERATED}/fsr1_cs.h"
+            EasuMain,RcasMain,DepthCopyMain,GammaMain,EnhanceMain,ViewMain,NrEncodeMain,NrDecodeMain "${REGPU_FFX}/api/internal/gpu" "${REGPU_FFX}/upscalers/fsr3/include/gpu/fsr1"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr1.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py")
 endif()
 list(APPEND REGPU_SOURCES "${REGPU_GENERATED}/fsr1_cs.h")
 
-# Anti-aliasing filters (FM3 port, session 36): ReGPU's own passes (postaa.hlsl: tone-map wrap, TAA, SSAA) always; FXAA
-# 3.11, SMAA and CMAA 2 from their original sources in REGPU_AA_DIR (fxaa/Fxaa3_11.h, smaa/SMAA.hlsl + AreaTex.h +
-# SearchTex.h, cmaa2/CMAA2.hlsl), when the port provides it (REGPU_POSTAA_FILTERS=1).
-set(REGPU_AA_DIR "" CACHE PATH "Folder with fxaa/, smaa/ and cmaa2/ (the third-party anti-aliasing shaders)")
-add_custom_command(OUTPUT "${REGPU_GENERATED}/postaa_cs.h"
-    COMMAND py -3 -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py" --dxc "${REGPU_DXC_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/postaa.hlsl" "${REGPU_GENERATED}/postaa_cs.h"
-            PrepMain,FinishMain,CopyMain,TaaMain,SsaaMain
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/postaa.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py")
-list(APPEND REGPU_SOURCES "${REGPU_GENERATED}/postaa_cs.h")
-set(REGPU_POSTAA_FILTERS 0)
-if(REGPU_AA_DIR AND EXISTS "${REGPU_AA_DIR}/fxaa/Fxaa3_11.h" AND EXISTS "${REGPU_AA_DIR}/smaa/SMAA.hlsl" AND EXISTS "${REGPU_AA_DIR}/cmaa2/CMAA2.hlsl")
-    set(REGPU_POSTAA_FILTERS 1)
-    foreach(aa fxaa smaa cmaa2)
-        if(aa STREQUAL "fxaa")
-            set(entries FxaaMain)
-        elseif(aa STREQUAL "smaa")
-            set(entries SmaaEdgesMain,SmaaWeightsMain,SmaaBlendMain)
-        else()
-            set(entries EdgesColor2x2CS,ProcessCandidatesCS,DeferredColorApply2x2CS,ComputeDispatchArgsCS)
-        endif()
-        file(GLOB aa_deps "${REGPU_AA_DIR}/${aa}/*")
-        add_custom_command(OUTPUT "${REGPU_GENERATED}/postaa_${aa}_cs.h"
-            COMMAND py -3 -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py" --dxc "${REGPU_DXC_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/postaa_${aa}.hlsl"
-                    "${REGPU_GENERATED}/postaa_${aa}_cs.h" ${entries} "${REGPU_AA_DIR}/${aa}"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/postaa_${aa}.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_hlsl.py" ${aa_deps})
-        list(APPEND REGPU_SOURCES "${REGPU_GENERATED}/postaa_${aa}_cs.h")
-    endforeach()
-else()
-    message(STATUS "ReGPU: REGPU_AA_DIR not set: FXAA, SMAA and CMAA 2 left out (TAA and SSAA stay)")
-endif()
-
 add_library(regpu STATIC ${REGPU_SOURCES})
-# The experimental direct microcode-to-SPIR-V translator (src/gpu/spirv) builds on the vendored SPIR-V headers.
-target_include_directories(regpu PRIVATE thirdparty/spirv-headers/include)
-if(REGPU_VULKAN)
-    target_include_directories(regpu PRIVATE "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu PUBLIC REGPU_VULKAN=1)
-    target_compile_definitions(regpu PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR>)
-endif()
 target_include_directories(regpu PUBLIC include ${REGPU_GUEST_INCLUDES})
 target_compile_definitions(regpu PUBLIC ${REGPU_GUEST_DEFINES})
 target_include_directories(regpu PRIVATE src "${REGPU_GENERATED}")
-# VR through OpenXR (src/render/xr.cpp, REGPU_VR=screen): the OpenXR SDK's include/openxr headers. The loader DLL is
-# loaded at run time (openxr_loader.dll beside the exe), so nothing links against it.
-if(REGPU_XESS_DIR AND EXISTS "${REGPU_XESS_DIR}/inc/xess/xess_vk.h")
-    target_compile_definitions(regpu PRIVATE REGPU_XESS=1)
-    target_include_directories(regpu PRIVATE "${REGPU_XESS_DIR}/inc")
-endif()
-# Hyper's mesh decimation and vertex-cache order (src/gpu/renderer.cpp hyperdec, FM3 port session 43): meshoptimizer
-# (MIT, github.com/zeux/meshoptimizer) compiled in when its folder is given; empty: built without (the cuts log so).
-set(REGPU_MESHOPT_DIR "" CACHE PATH "meshoptimizer source folder (with src/meshoptimizer.h)")
-if(REGPU_MESHOPT_DIR AND EXISTS "${REGPU_MESHOPT_DIR}/src/meshoptimizer.h")
-    file(GLOB REGPU_MESHOPT_SOURCES "${REGPU_MESHOPT_DIR}/src/*.cpp")
-    target_sources(regpu PRIVATE ${REGPU_MESHOPT_SOURCES})
-    target_compile_definitions(regpu PRIVATE REGPU_MESHOPT=1)
-    target_include_directories(regpu PRIVATE "${REGPU_MESHOPT_DIR}/src")
-endif()
-set(REGPU_OPENXR_DIR "" CACHE PATH "OpenXR SDK folder with include/openxr/openxr.h (VR; empty: built without)")
-if(REGPU_OPENXR_DIR AND EXISTS "${REGPU_OPENXR_DIR}/include/openxr/openxr.h")
-    target_compile_definitions(regpu PRIVATE REGPU_OPENXR=1)
-    target_include_directories(regpu PRIVATE "${REGPU_OPENXR_DIR}/include")
-endif()
 target_compile_definitions(regpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-target_compile_definitions(regpu PRIVATE REGPU_POSTAA_FILTERS=${REGPU_POSTAA_FILTERS})
-if(REGPU_POSTAA_FILTERS)
-    target_include_directories(regpu PRIVATE "${REGPU_AA_DIR}/smaa") # AreaTex.h, SearchTex.h
-endif()
-# -mcx16: MSVC's <atomic> marks its functions target("cx16") (for 16-byte atomics), and clang-cl doesn't inline a
-# function with a target feature its caller lacks: every std::atomic load and store was a call (7-byte functions,
-# from every hot path). cmpxchg16b is on every x64 CPU 64-bit Windows 8.1 and later runs on.
-target_compile_options(regpu PRIVATE -msse4.1 -mcx16 -fno-strict-aliasing -gline-tables-only)
-target_link_libraries(regpu PUBLIC ws2_32 winmm synchronization onecore)
-if(REGPU_FSR3)
+target_compile_options(regpu PRIVATE -msse4.1 -fno-strict-aliasing -gline-tables-only)
+target_link_libraries(regpu PUBLIC d3d12 dxgi ws2_32 winmm synchronization onecore)
+if(REGPU_UPSCALER_MODULE)
+    target_compile_definitions(regpu PRIVATE REGPU_UPSCALER_MODULE=1)
+    set(_regpu_up_src src/gpu/upscaler_module.cpp)
+    if(REGPU_FSR3)
+        list(APPEND _regpu_up_src src/gpu/fsr3.cpp src/gpu/fsr3_fg.cpp) # [mk9] + frame generation
+    endif()
+    if(REGPU_DLSS)
+        list(APPEND _regpu_up_src src/gpu/dlss.cpp)
+    endif()
+    set(_regpu_dlssg OFF)
+    if(REGPU_STREAMLINE AND EXISTS "${REGPU_STREAMLINE}/include/sl.h")
+        list(APPEND _regpu_up_src src/gpu/dlssg.cpp) # [mk9] DLSS frame generation (Streamline)
+        set(_regpu_dlssg ON)
+    endif()
+    add_library(regpu-upscalers SHARED ${_regpu_up_src})
+    target_include_directories(regpu-upscalers PRIVATE src)
+    target_compile_definitions(regpu-upscalers PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(regpu-upscalers PRIVATE d3d12 dxgi)
+    if(_regpu_dlssg)
+        target_compile_definitions(regpu-upscalers PRIVATE REGPU_DLSSG=1)
+        target_include_directories(regpu-upscalers PRIVATE "${REGPU_STREAMLINE}/include")
+        target_link_libraries(regpu-upscalers PRIVATE wintrust crypt32)
+        set_target_properties(regpu-upscalers PROPERTIES CXX_STANDARD 20) # Streamline 2.14 sl_pcl.h breaks under C++23 (using = std::to_underlying)
+    endif()
+    if(REGPU_FSR3)
+        target_compile_definitions(regpu-upscalers PRIVATE REGPU_FSR3=1)
+        target_include_directories(regpu-upscalers PRIVATE "${REGPU_FFX}/api/include" "${REGPU_FFX}/upscalers/include"
+            "${REGPU_FFX}/framegeneration/include")
+        target_link_libraries(regpu-upscalers PRIVATE "${REGPU_FFX}/signedbin/amd_fidelityfx_loader_dx12.lib")
+    endif()
+    if(REGPU_DLSS)
+        target_compile_definitions(regpu-upscalers PRIVATE REGPU_DLSS=1)
+        target_include_directories(regpu-upscalers PRIVATE "${REGPU_DLSS_DIR}/include")
+        # the DLL C runtime (/MD), like the rest of the build
+        target_link_libraries(regpu-upscalers PRIVATE "${REGPU_DLSS_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    endif()
+elseif(REGPU_FSR3)
     target_compile_definitions(regpu PRIVATE REGPU_FSR3=1)
-    target_include_directories(regpu PRIVATE "${REGPU_FFX}/api/include" "${REGPU_FFX}/upscalers/include")
-    target_link_libraries(regpu PUBLIC "${REGPU_FFX}/signedbin/amd_fidelityfx_loader_vk.lib")
+    target_include_directories(regpu PRIVATE "${REGPU_FFX}/api/include" "${REGPU_FFX}/upscalers/include"
+        "${REGPU_FFX}/framegeneration/include")
+    target_link_libraries(regpu PUBLIC "${REGPU_FFX}/signedbin/amd_fidelityfx_loader_dx12.lib")
 endif()
-if(REGPU_DLSS)
+if(REGPU_DLSS AND NOT REGPU_UPSCALER_MODULE)
     target_compile_definitions(regpu PRIVATE REGPU_DLSS=1)
     target_include_directories(regpu PRIVATE "${REGPU_DLSS_DIR}/include")
-    target_link_libraries(regpu PUBLIC "${REGPU_DLSS_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")  # [vkdlss] /MD build: the dynamic-CRT NGX library
+    target_link_libraries(regpu PUBLIC "${REGPU_DLSS_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib")
 endif()
 
 # Build check only: ReGPU linked with nothing else (no unresolved symbols from a game).
@@ -186,39 +144,11 @@ add_executable(regpu_texture_test EXCLUDE_FROM_ALL tests/texture.cpp)
 target_include_directories(regpu_texture_test PRIVATE src)
 target_link_libraries(regpu_texture_test PRIVATE regpu)
 
+add_executable(regpu_ucode_test EXCLUDE_FROM_ALL tests/ucode.cpp)
+target_include_directories(regpu_ucode_test PRIVATE src)
+target_link_libraries(regpu_ucode_test PRIVATE regpu)
+
 # Xenos shader disassembler / translator check (xenos_dis --hlsl <ucode files>).
 add_executable(regpu_dis EXCLUDE_FROM_ALL tools/xenos_dis.cpp)
 target_include_directories(regpu_dis PRIVATE src)
-target_link_libraries(regpu_dis PRIVATE regpu)
-# The experimental direct SPIR-V translator against the corpus: coverage, spirv-val, timing against HLSL + DXC.
-add_executable(regpu_spirv_check EXCLUDE_FROM_ALL tools/spirv_check.cpp)
-target_include_directories(regpu_spirv_check PRIVATE src)
-target_link_libraries(regpu_spirv_check PRIVATE regpu)
-
-# The Vulkan backend's smoke test: device and shader compile (tests/vkprobe.cpp). Copy dxcompiler.dll beside it.
-if(REGPU_VULKAN)
-    add_executable(regpu_vkprobe EXCLUDE_FROM_ALL tests/vkprobe.cpp)
-    target_link_libraries(regpu_vkprobe PRIVATE regpu)
-    target_include_directories(regpu_vkprobe PRIVATE src "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu_vkprobe PRIVATE VK_NO_PROTOTYPES)
-    # vk::RecordedList on the GPU (tests/vkrecord.cpp): lazy render passes, clears, copies, queries, hand-off.
-    add_executable(regpu_vkrecord EXCLUDE_FROM_ALL tests/vkrecord.cpp)
-    target_link_libraries(regpu_vkrecord PRIVATE regpu)
-    target_include_directories(regpu_vkrecord PRIVATE src "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu_vkrecord PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-    # gpu/vk/resources.h on the GPU (tests/vkresources.cpp): formats, transitions, round trips, the graveyard.
-    add_executable(regpu_vkresources EXCLUDE_FROM_ALL tests/vkresources.cpp)
-    target_link_libraries(regpu_vkresources PRIVATE regpu)
-    target_include_directories(regpu_vkresources PRIVATE src "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu_vkresources PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-    # A draw through the converted pieces (tests/vkdraw.cpp): bindings, SPIR-V shaders, pipeline, recorder.
-    add_executable(regpu_vkdraw EXCLUDE_FROM_ALL tests/vkdraw.cpp)
-    target_link_libraries(regpu_vkdraw PRIVATE regpu)
-    target_include_directories(regpu_vkdraw PRIVATE src "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu_vkdraw PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-    # gpu/vk/passes.h on the GPU (tests/vkpasses.cpp): a compute and a graphics pass from HLSL, layouts from SPIR-V.
-    add_executable(regpu_vkpasses EXCLUDE_FROM_ALL tests/vkpasses.cpp)
-    target_link_libraries(regpu_vkpasses PRIVATE regpu)
-    target_include_directories(regpu_vkpasses PRIVATE src "${REGPU_VULKAN_HEADERS}" thirdparty/volk thirdparty/vma)
-    target_compile_definitions(regpu_vkpasses PRIVATE VK_NO_PROTOTYPES NOMINMAX WIN32_LEAN_AND_MEAN)
-endif()
+target_link_libraries(regpu_dis PRIVATE regpu d3dcompiler)

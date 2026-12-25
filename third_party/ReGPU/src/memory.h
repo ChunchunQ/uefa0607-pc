@@ -7,23 +7,16 @@
 
 // The guest's 4 GB address space (Host::base): guest address A lives at g_base + A.
 inline uint8_t* g_base = nullptr;
-// [nobk-physview] Host::physicalBase: 0xA0000000-0xBFFFFFFF through the always-mapped physical view (null: g_base).
-inline uint8_t* g_physBase = nullptr;
 
 template <typename T = void>
 inline T* GuestPtr(uint32_t address)
 {
-    if (g_physBase && address - 0xA0000000u < 0x20000000u)
-        return reinterpret_cast<T*>(g_physBase + (address - 0xA0000000u));
     return reinterpret_cast<T*>(g_base + address);
 }
 
 inline uint32_t GuestAddr(const void* host)
 {
-    const uint8_t* h = static_cast<const uint8_t*>(host);
-    if (g_physBase && h >= g_physBase && h < g_physBase + 0x20000000u)
-        return 0xA0000000u + uint32_t(h - g_physBase);
-    return uint32_t(h - g_base);
+    return uint32_t(static_cast<const uint8_t*>(host) - g_base);
 }
 
 template <typename T>

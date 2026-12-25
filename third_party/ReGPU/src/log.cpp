@@ -31,8 +31,9 @@ std::deque<std::string> g_recent; // the last lines, for the debug server's log 
 // game threads on every write). With g_fileMutex held.
 FILE* OpenLogFile()
 {
-    if (const char* dir = getenv("REGPU_LOG_DIR"); dir && *dir)
-        return fopen((std::string(dir) + "\\regpu.log").c_str(), "w");
+    // [utf8] wide: a folder name outside the ANSI code page (or UTF-8 bytes in it) made fopen fail: no regpu.log
+    if (const wchar_t* dir = _wgetenv(L"REGPU_LOG_DIR"); dir && *dir)
+        return _wfopen((std::wstring(dir) + L"\\regpu.log").c_str(), L"w");
     const std::filesystem::path& dir = regpu::GetConfig().userDir;
     std::error_code ec;
     if (!dir.empty())
@@ -153,12 +154,6 @@ void Fatal(const char* fmt, ...)
     va_end(args);
     LogFlush();
     std::_Exit(1);
-}
-
-// Seconds since the log started: the [time] at the start of each line.
-double LogSeconds()
-{
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
 }
 
 std::vector<std::string> LogTail(size_t n)

@@ -30,7 +30,7 @@ REXCVAR_DEFINE_STRING(uefa0607_upscaler, "off", "Uefa0607",
                       "Upscaling: off, dlaa, dlss_quality, dlss_balanced, dlss_performance (NVIDIA, nvngx_dlss.dll beside the exe)");
 REXCVAR_DEFINE_STRING(uefa0607_neural, "off", "Uefa0607",
                       "DLSS 5 neural rendering: off, on (fast model) or full (nvngx_dlssnr.dll beside the exe, NVIDIA RTX)");
-REXCVAR_DEFINE_STRING(uefa0607_framegen, "off", "Uefa0607", "Frame generation: off (not on Vulkan yet)");
+REXCVAR_DEFINE_STRING(uefa0607_framegen, "off", "Uefa0607", "Frame generation: off (not in this port)");
 REXCVAR_DEFINE_STRING(uefa0607_button_icons, "auto", "Uefa0607", "Button icons: auto, xbox or playstation");
 REXCVAR_DEFINE_STRING(uefa0607_game_path, "", "Uefa0607", "The game files: a folder with default.xex (empty: <exe folder>\\Game)");
 
@@ -77,7 +77,7 @@ void ApplyStartSettings(rex::RuntimeConfig& config) {
   if (regpu && (config.gpu_plugin.empty() || config.gpu_plugin == "regpu")) {
     config.gpu_plugin = "regpu";
     rex::cvar::SetFlagByName("gpu_plugin", "regpu");
-    rex::cvar::SetFlagByName("gpu_backend", "vulkan");
+    rex::cvar::SetFlagByName("gpu_backend", "d3d12");   // ReGPU on Direct3D 12 (25 Dec 2026)
   }
 #endif
   if (config.gpu_plugin.empty()) config.gpu_plugin = "xenos";

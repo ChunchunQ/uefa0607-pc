@@ -426,10 +426,8 @@ std::string Handle(const std::string& line)
     // hlsl HASH [path]: the shader's translated HLSL, written to path (default out/hlsl/<hash>.hlsl)
     if (cmd == "hlsl")
     {
-        // (The path is the rest of the line, so it may have spaces.)
         std::string h, path;
-        in >> h;
-        std::getline(in >> std::ws, path);
+        in >> h >> path;
         const std::string src = RendererShaderHlsl(strtoull(h.c_str(), nullptr, 16));
         if (src.empty())
             return Error("no such shader (not drawn yet?)");
@@ -508,41 +506,6 @@ std::string Handle(const std::string& line)
                         char buf[48];
                         snprintf(buf, sizeof(buf), "%s{\"address\":\"%08llX\",\"as\":\"%s\"}", out.empty() ? "" : ",", (unsigned long long)(start + at), kind.c_str());
                         out += buf;
-                    }
-            }
-            a = end;
-        }
-        return Ok("\"hits\":[" + out + "]");
-    }
-    // findhex HEXBYTES: guest addresses holding those bytes (as written: big-endian words like 8200206C), at 4-byte
-    // aligned places, the first 64. E.g. a vtable pointer finds the objects of that class (FM3 port, session 37).
-    if (cmd == "findhex")
-    {
-        std::string hex;
-        in >> hex;
-        std::string needle;
-        for (size_t i = 0; i + 1 < hex.size(); i += 2)
-            needle += char(std::stoi(hex.substr(i, 2), nullptr, 16));
-        if (needle.empty())
-            return Error("findhex HEXBYTES");
-        std::string out;
-        int found = 0;
-        for (uint64_t a = 0x10000; a < 0x100000000ull && found < 64;)
-        {
-            MEMORY_BASIC_INFORMATION mi{};
-            if (!VirtualQuery(g_base + a, &mi, sizeof(mi)))
-                break;
-            const uint64_t start = uint64_t(static_cast<uint8_t*>(mi.BaseAddress) - g_base), end = start + mi.RegionSize;
-            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-            {
-                const std::string_view region(reinterpret_cast<const char*>(g_base + start), size_t(end - start));
-                for (size_t at = region.find(needle); at != std::string_view::npos && found < 64; at = region.find(needle, at + 1))
-                    if (((start + at) & 3) == 0)
-                    {
-                        char buf[32];
-                        snprintf(buf, sizeof(buf), "%s\"%08llX\"", out.empty() ? "" : ",", (unsigned long long)(start + at));
-                        out += buf;
-                        found++;
                     }
             }
             a = end;

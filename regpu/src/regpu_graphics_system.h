@@ -14,7 +14,7 @@ public:
     ReGpuGraphicsSystem() = default;
     ~ReGpuGraphicsSystem() override;
 
-    // ReGPU presents in ReXGlue's window with its own Vulkan swap chain. provider()/presenter() stay
+    // ReGPU presents in ReXGlue's window with its own swap chain. provider()/presenter() stay
     // null, so ReXApp's ImGui overlays (the F1 friends panel) aren't drawn with this renderer.
     X_STATUS SetupPresentation(rex::ui::WindowedAppContext* app_context) override;
     X_STATUS SetupGuestGpu(rex::runtime::FunctionDispatcher* dispatcher,

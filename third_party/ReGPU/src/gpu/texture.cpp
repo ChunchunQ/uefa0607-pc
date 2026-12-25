@@ -3,18 +3,13 @@
 // this is the reference implementation and the first-pixels path.
 #include <cstdio>
 #include "gpu/texture.h"
-#include "regpu/regpu.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <condition_variable>
-#include <functional>
-#include <mutex>
-#include <thread>
 
 #include "gpu/regs.h"
 #include "live_switch.h"
+#include "log.h"
 
 namespace
 {
@@ -24,7 +19,6 @@ enum Format : uint32_t
     k_1_5_5_5 = 3,
     k_5_6_5 = 4,
     k_8_8_8_8 = 6,
-    k_2_10_10_10 = 7, // X in bits 0-9, Y 10-19, Z 20-29, W 30-31 of the (swapped) word
     k_8_8 = 10,
     k_4_4_4_4 = 15,
     k_DXT1 = 18,
@@ -32,8 +26,7 @@ enum Format : uint32_t
     k_DXT4_5 = 20,
     k_16 = 24, // one channel; native R16 upload, rounded 8-bit fallback
     k_16_16_16_16_FLOAT = 32, // half floats; uploaded as they are (lookup tables, HDR data)
-    k_32_FLOAT = 36,          // [nobk-float1] one full float (UCL 06-07: the goal nets' 256x256 deltas)
-    k_32_32_32_32_FLOAT = 38, // [nobk-float32] full floats, uploaded as they are (EA skinning: bone matrices)
+    k_32_32_32_32_FLOAT = 38, // [euro2008] full floats, uploaded as they are (EA skinning: bone matrices read by vertex shaders)
     k_DXN = 49,   // two interpolated channels (BC5): normal maps
     k_DXT5A = 59, // one interpolated channel (BC4-like), 8-byte blocks
 };
@@ -55,24 +48,13 @@ bool Info(uint32_t format, FormatInfo& out)
     case k_16:
     case k_4_4_4_4: out = { 1, 1 }; return true;
     case k_8_8_8_8: out = { 1, 2 }; return true;
-    // Unsupported, it decoded to nothing: a cube map of it came out black (FM3's showroom reflection cube, so chrome
-    // was black and paint lost its shine). REGPU_NO_2_10_10_10=1: unsupported again (A/B, for textures decoded after).
-    case k_2_10_10_10:
-    {
-        static LiveSwitch off("REGPU_NO_2_10_10_10");
-        if (off)
-            return false;
-        out = { 1, 2 };
-        return true;
-    }
     case k_DXT1: out = { 4, 3 }; return true;
     case k_DXT2_3:
     case k_DXT4_5: out = { 4, 4 }; return true;
     case k_DXT5A: out = { 4, 3 }; return true;
     case k_DXN: out = { 4, 4 }; return true;
     case k_16_16_16_16_FLOAT: out = { 1, 3 }; return true;
-    case k_32_32_32_32_FLOAT: out = { 1, 4 }; return true; // [nobk-float32] 16 bytes per texel
-    case k_32_FLOAT: out = { 1, 2 }; return true; // [nobk-float1] 4 bytes per texel
+    case k_32_32_32_32_FLOAT: out = { 1, 4 }; return true; // [euro2008] 16 bytes per texel
     default: return false;
     }
 }
@@ -239,16 +221,7 @@ void DecodeTexel(uint32_t format, const uint8_t* t, uint8_t* out)
 {
     switch (format)
     {
-    case k_32_FLOAT: // [nobk-float1] the 8-bit fallback (the native path keeps the float): clamped to 0-1, (r, 0, 0, 1)
-    {
-        float f;
-        memcpy(&f, t, 4);
-        out[0] = !(f > 0.0f) ? 0 : uint8_t(std::min(f, 1.0f) * 255.0f + 0.5f);
-        out[1] = out[2] = 0;
-        out[3] = 255;
-        break;
-    }
-    case k_32_32_32_32_FLOAT: // [nobk-float32] the 8-bit fallback (the native path keeps the floats): clamped to 0-1
+    case k_32_32_32_32_FLOAT: // [euro2008] the 8-bit fallback (the native path keeps the floats): clamped to 0-1
         for (int c = 0; c < 4; c++)
         {
             float f;
@@ -308,16 +281,6 @@ void DecodeTexel(uint32_t format, const uint8_t* t, uint8_t* out)
         out[3] = uint8_t(((c >> 12) & 15) * 17);
         break;
     }
-    case k_2_10_10_10:
-    {
-        // Like k_8_8_8_8, X comes first (the low bits); the fetch swizzle is applied afterwards. 8 bits kept of the 10;
-        // the fetch's exponent adjust is applied in the shader.
-        const uint32_t c = uint32_t(t[0]) | uint32_t(t[1]) << 8 | uint32_t(t[2]) << 16 | uint32_t(t[3]) << 24;
-        for (int i = 0; i < 3; i++)
-            out[i] = uint8_t((((c >> (i * 10)) & 1023) * 255 + 511) / 1023);
-        out[3] = uint8_t((c >> 30) * 85);
-        break;
-    }
     case k_8_8_8_8:
         // The channels in memory order after the swap (R G B A). The title's fetch constants for
         // these textures carry the BGRA swizzle (applied below), so what it samples is B G R A of
@@ -355,6 +318,29 @@ TextureFetch ReadTextureFetch(uint32_t slot)
                 f.dwords[0] |= ((((width + 31) / 32) & 0x1FF) << 22);
         }
     }
+    // [mk9] mip_min_level (dword 4 bits 2-5): the levels above it are not resident. Unreal 3
+    // binds a streamed texture this way until its top mips are loaded; their memory is not there
+    // yet and reading level 0 gave black characters and hair. The first resident level is bound
+    // as the whole image (no chain below it). REGPU_NO_MIP_MIN=1: off.
+    static LiveSwitch noMipMin("REGPU_NO_MIP_MIN");
+    if (const uint32_t minLevel = f.MipMinLevel(); minLevel && f.Type() == 2 && f.Dimension() == 1 && !noMipMin)
+    {
+        TextureFetch level;
+        const bool ok = TextureMipLevel(f, minLevel, level);
+        static int logged = 0;
+        if (logged < 40)
+        {
+            logged++;
+            Log("mipmin: slot %u %08X %s %ux%u min %u max %u mips %08X -> %s", slot, f.Address(), TextureFormatName(f.Format()),
+                f.Width(), f.Height(), minLevel, f.MipMaxLevel(), f.MipAddress(), ok ? "level bound" : "unchanged");
+        }
+        if (ok)
+        {
+            level.dwords[4] &= ~((15u << 2) | (15u << 6));
+            level.dwords[5] &= 0xFFF;
+            f = level;
+        }
+    }
     return f;
 }
 
@@ -372,7 +358,6 @@ const char* TextureFormatName(uint32_t format)
     case k_1_5_5_5: return "1555";
     case k_5_6_5: return "565";
     case k_8_8_8_8: return "8888";
-    case k_2_10_10_10: return "2101010";
     case k_8_8: return "88";
     case k_16: return "16";
     case k_4_4_4_4: return "4444";
@@ -382,8 +367,7 @@ const char* TextureFormatName(uint32_t format)
     case k_DXT5A: return "DXT5A";
     case k_DXN: return "DXN";
     case k_16_16_16_16_FLOAT: return "16161616F";
-    case k_32_32_32_32_FLOAT: return "32323232F"; // [nobk-float32]
-    case k_32_FLOAT: return "32F"; // [nobk-float1]
+    case k_32_32_32_32_FLOAT: return "32323232F"; // [euro2008]
     default:
     {
         static thread_local char name[8];
@@ -430,83 +414,6 @@ void PackedMipOffset(const TextureFetch& fetch, uint32_t blockSize, uint32_t& xB
         xBlocks = 16 / blockSize;
 }
 
-// Texture rows on helper threads (session 33 of the FM3 port): untiling and decoding ran on the draw thread at
-// 1-2 GB/s, a 1-5 ms frame whenever a track streamed in a few MB of textures. A texture of 256 KB or more is split
-// into bands of block rows taken by REGPU_TEXTURE_THREADS helpers (default 3, 0 = all on the calling thread; read at
-// start) and the caller. Each row is written by exactly one thread, as before: the result is identical.
-// REGPU_NO_TEXTURE_THREADS=1 (live): on the caller only (A/B).
-namespace TextureRows
-{
-std::mutex g_busy; // one texture at a time (a second caller does its own rows)
-std::mutex g_mutex;
-std::condition_variable g_wake, g_done;
-const std::function<void(uint32_t, uint32_t)>* g_job = nullptr;
-uint32_t g_rows = 0, g_band = 0, g_working = 0;
-uint64_t g_generation = 0;
-std::atomic<uint32_t> g_next{ 0 };
-
-void Take(const std::function<void(uint32_t, uint32_t)>& job, uint32_t rows, uint32_t band)
-{
-    for (uint32_t from; (from = g_next.fetch_add(band)) < rows;)
-        job(from, std::min(rows, from + band));
-}
-
-uint32_t Threads()
-{
-    static const uint32_t n = [] {
-        const char* e = getenv("REGPU_TEXTURE_THREADS");
-        const uint32_t v = e ? uint32_t(atoi(e)) : 3u;
-        const uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
-        const uint32_t threads = std::min(v, cores > 2 ? cores - 2 : 0u);
-        for (uint32_t i = 0; i < threads; i++)
-            std::thread([] {
-                uint64_t seen = 0;
-                for (;;)
-                {
-                    const std::function<void(uint32_t, uint32_t)>* job;
-                    uint32_t rows, band;
-                    {
-                        std::unique_lock lock(g_mutex);
-                        g_wake.wait(lock, [&] { return g_generation != seen; });
-                        seen = g_generation;
-                        job = g_job, rows = g_rows, band = g_band;
-                    }
-                    Take(*job, rows, band);
-                    std::lock_guard lock(g_mutex);
-                    if (--g_working == 0)
-                        g_done.notify_one();
-                }
-            }).detach();
-        return threads;
-    }();
-    return n;
-}
-
-// Calls job(from, to) over [0, rows) block rows; on helpers too when the texture is big enough.
-void For(uint32_t rows, size_t bytes, const std::function<void(uint32_t, uint32_t)>& job)
-{
-    static LiveSwitch off("REGPU_NO_TEXTURE_THREADS");
-    const uint32_t threads = Threads();
-    std::unique_lock busy(g_busy, std::try_to_lock);
-    if (off || !threads || bytes < (256u << 10) || rows < 16 || !busy.owns_lock())
-    {
-        job(0, rows);
-        return;
-    }
-    const uint32_t band = std::max(4u, rows / ((threads + 1) * 4));
-    {
-        std::lock_guard lock(g_mutex);
-        g_job = &job, g_rows = rows, g_band = band, g_working = threads;
-        g_next.store(0);
-        g_generation++;
-    }
-    g_wake.notify_all();
-    Take(job, rows, band);
-    std::unique_lock lock(g_mutex);
-    g_done.wait(lock, [] { return g_working == 0; });
-}
-} // namespace TextureRows
-
 bool DecodeTexture(const TextureFetch& fetch, const uint8_t* source, std::vector<uint8_t>& rgba)
 {
     FormatInfo info;
@@ -526,10 +433,9 @@ bool DecodeTexture(const TextureFetch& fetch, const uint8_t* source, std::vector
     uint32_t packX, packY;
     PackedMipOffset(fetch, info.blockSize, packX, packY);
     rgba.assign(size_t(width) * height * 4, 0);
-    TextureRows::For(blocksY, rgba.size(), [&](uint32_t byFrom, uint32_t byTo) {
     uint8_t block[32];
     uint8_t texels[16][4];
-    for (uint32_t by = byFrom; by < byTo; by++)
+    for (uint32_t by = 0; by < blocksY; by++)
     {
         const int32_t rowOffset = fetch.Tiled() ? TiledOffset2DOuter(by + packY, pitchBlocks, info.log2Bytes) : 0;
         for (uint32_t bx = 0; bx < blocksX; bx++)
@@ -555,7 +461,6 @@ bool DecodeTexture(const TextureFetch& fetch, const uint8_t* source, std::vector
                 DecodeTexel(fetch.Format(), block, &rgba[(size_t(by) * width + bx) * 4]);
         }
     }
-    });
 
     // Swizzle: per output channel, 0-3 select X/Y/Z/W, 4 = 0, 5 = 1.
     const uint32_t swizzle = fetch.Swizzle();
@@ -672,23 +577,18 @@ uint32_t TextureBCKind(uint32_t format)
     case k_DXT5A: return 4;
     case k_DXN: return 5;
     case k_16_16_16_16_FLOAT: return 6; // not compressed: 1x1 "blocks" of 8 bytes
+    case k_32_32_32_32_FLOAT: return 8; // [euro2008] not compressed: 1x1 "blocks" of 16 bytes (RGBA32F)
     case k_16: return 7; // not compressed: 1x1 "blocks" of 2 bytes
-    case k_32_32_32_32_FLOAT: return 8; // [nobk-float32] not compressed: 1x1 "blocks" of 16 bytes (RGBA32F)
-    case k_32_FLOAT: return 9; // [nobk-float1] not compressed: 1x1 "blocks" of 4 bytes (R32F)
     default: return 0;
     }
 }
 
 bool CopyTextureBlocks(const TextureFetch& fetch, uint8_t* dst, uint32_t dstRowPitch)
 {
-    return CopyTextureBlocks(fetch, GuestPtr<uint8_t>(GpuPhysToGuest(fetch.Address())), dst, dstRowPitch);
-}
-
-bool CopyTextureBlocks(const TextureFetch& fetch, const uint8_t* source, uint8_t* dst, uint32_t dstRowPitch)
-{
     FormatInfo info;
     if (fetch.Type() != 2 || !TextureBCKind(fetch.Format()) || !Info(fetch.Format(), info))
         return false;
+    const uint8_t* source = GuestPtr<uint8_t>(GpuPhysToGuest(fetch.Address()));
     const uint32_t bs = info.blockSize;
     const uint32_t blocksX = (fetch.Width() + bs - 1) / bs, blocksY = (fetch.Height() + bs - 1) / bs;
     const uint32_t blockBytes = 1u << info.log2Bytes;
@@ -697,8 +597,7 @@ bool CopyTextureBlocks(const TextureFetch& fetch, const uint8_t* source, uint8_t
         pitchBlocks = (pitchBlocks + 31) & ~31u;
     uint32_t packX, packY;
     PackedMipOffset(fetch, bs, packX, packY);
-    TextureRows::For(blocksY, size_t(blocksY) * blocksX * blockBytes, [&](uint32_t byFrom, uint32_t byTo) {
-    for (uint32_t by = byFrom; by < byTo; by++)
+    for (uint32_t by = 0; by < blocksY; by++)
     {
         uint8_t* row = dst + size_t(by) * dstRowPitch;
         const int32_t rowOffset = fetch.Tiled() ? TiledOffset2DOuter(by + packY, pitchBlocks, info.log2Bytes) : 0;
@@ -713,7 +612,6 @@ bool CopyTextureBlocks(const TextureFetch& fetch, const uint8_t* source, uint8_t
             memcpy(row + size_t(bx) * blockBytes, block, blockBytes);
         }
     }
-    });
     return true;
 }
 
@@ -809,27 +707,4 @@ uint32_t TextureFaceStride(const TextureFetch& fetch)
         blocksY = (blocksY + 31) & ~31u;
     }
     return ((pitchBlocks * blocksY << info.log2Bytes) + 4095) & ~4095u;
-}
-
-// (regpu.h) Mip 0 of a 2D texture from a buffer of the caller's (a texture file's data after its header). From the FM4
-// port's ReGPU.
-bool regpu::DecodeTexture(const uint32_t fetchDwords[6], const uint8_t* data, size_t size, uint32_t& width, uint32_t& height,
-    std::vector<uint8_t>& rgba)
-{
-    TextureFetch fetch;
-    std::copy(fetchDwords, fetchDwords + 6, fetch.dwords);
-    FormatInfo info;
-    if (fetch.Type() != 2 || fetch.Dimension() == 2 || !Info(fetch.Format(), info))
-        return false;
-    // The most the decoder reads: tiled surfaces pad pitch and rows to 32 blocks.
-    const uint32_t blocksX = (fetch.Width() + info.blockSize - 1) / info.blockSize;
-    const uint32_t blocksY = (fetch.Height() + info.blockSize - 1) / info.blockSize;
-    const uint32_t pitchBlocks = std::max(fetch.Pitch() / info.blockSize, blocksX);
-    const uint64_t pitch = fetch.Tiled() ? (pitchBlocks + 31) & ~31u : pitchBlocks;
-    const uint64_t rows = fetch.Tiled() ? (blocksY + 31) & ~31u : blocksY;
-    if (uint64_t(size) < pitch * rows << info.log2Bytes)
-        return false;
-    width = fetch.Width();
-    height = fetch.Height();
-    return ::DecodeTexture(fetch, data, rgba);
 }

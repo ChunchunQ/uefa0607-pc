@@ -1,8 +1,8 @@
 # UEFA Champions League 2006-2007 — PC port
 
 A native Windows port of **UEFA Champions League 2006-2007** (Xbox 360, Europe, Title ID `45410811`), made by
-statically recompiling the Xbox 360 game with [ReXGlue](https://github.com/rexglue/rexglue-sdk) and drawing it with a
-Vulkan fork of [ReGPU](third_party/ReGPU) (Xenos GPU emulation).
+statically recompiling the Xbox 360 game with [ReXGlue](https://github.com/rexglue/rexglue-sdk) and drawing it with
+[ReGPU](third_party/ReGPU) on Direct3D 12 (Xenos GPU emulation; until December 2026 a Vulkan fork, replaced for its low frame rates).
 
 **Just want to play?** Download the ready build from [Releases](https://github.com/ChunchunQ/uefa0607-pc/releases):
 it has everything, including **NOBK Online** – sign in from the pre-game window or the in-game **F1** panel and play
@@ -16,8 +16,9 @@ in-game updates, F1 settings panel): built from this repository, the game runs o
 
 ## What the port does
 - Runs the Xbox 360 game's own code natively on x64 (ReXGlue codegen of `default.xex`).
-- Renders with ReGPU on Vulkan: resolutions up to 4K, MSAA, anisotropic filtering, frame rates 30–240,
-  NVIDIA DLSS / DLAA and DLSS 5 neural rendering (on the finished picture), when the NVIDIA runtimes are beside the exe.
+- Renders with ReGPU on Direct3D 12: resolutions up to 4K, MSAA, anisotropic filtering, frame rates 30–240,
+  NVIDIA DLSS / DLAA, AMD FSR 3 / 4 and DLSS 5 neural rendering (after the game's own colour grading), when their runtimes
+  are beside the exe.
 - Fast first start: the game's shaders are found in its own data files and compiled behind a "Preparing the game"
   screen made from the game's intro movie (decoded from your copy at run time); later starts take under a second.
 - Game fixes in `src/uefa0607_hooks.cpp` (memory reserve, HumanIK / player poses, 60 fps cut-scenes, asset pacing),

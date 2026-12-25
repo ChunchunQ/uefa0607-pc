@@ -16,10 +16,9 @@ extern "C" REX_GPU_PLUGIN_EXPORT rex::system::IGraphicsSystem* rex_gpu_create(
     if (abi_version != rex::system::kGpuPluginAbiVersion || !info ||
         info->struct_size < sizeof(rex::system::GpuCreateInfo))
         return nullptr;
-    // [vulkan] braaap-stututu/ReGPU renders with Vulkan only (since 20 Nov 2026): accept "vulkan" and "any"
-    // (the fork's Glue2GPU still asked for "d3d12", its last D3D12 day).
+    // ReGPU is Direct3D 12 only. FH1 passes its gpu_backend setting here on Windows.
     std::string_view backend = info->backend ? info->backend : "any";
-    if (backend != "any" && backend != "vulkan")
+    if (backend != "any" && backend != "d3d12")
         return nullptr;
     return new glue2gpu::ReGpuGraphicsSystem();
 }
